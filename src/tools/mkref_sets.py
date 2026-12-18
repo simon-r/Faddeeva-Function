@@ -1,3 +1,21 @@
+# Copyright (C) 2026 Simone Riva
+#
+# This file is part of Faddeeva-Function.
+#
+# This library is free software; you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License version 2.1, as published
+# by the Free Software Foundation.
+#
+# This library is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+# FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+# details.
+#
+# You should have received a copy of the GNU Lesser General Public License along
+# with this library; if not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: LGPL-2.1-only
+
 """Reference sets data/ref_<set>.txt(.gz) for tests/acc_c99.c, with mpmath.
 The working precision is raised per point until the smaller component of w is resolved
 (componentwise-accurate references), and checked against 30 more digits.

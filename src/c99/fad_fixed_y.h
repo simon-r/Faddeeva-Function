@@ -1,3 +1,22 @@
+/* Copyright (C) 2026 Simone Riva
+ *
+ * This file is part of Faddeeva-Function.
+ *
+ * This library is free software; you can redistribute it and/or modify it under
+ * the terms of the GNU Lesser General Public License version 2.1, as published
+ * by the Free Software Foundation.
+ *
+ * This library is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License along
+ * with this library; if not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: LGPL-2.1-only
+ */
+
 /* Faddeeva function w(x + i y) on a line of constant y, pure C99 (also valid C++).
  *
  * The values agree with fad_any_z (same methods); the evaluator precomputes what depends

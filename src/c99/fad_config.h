@@ -1,3 +1,22 @@
+/* Copyright (C) 2026 Simone Riva
+ *
+ * This file is part of Faddeeva-Function.
+ *
+ * This library is free software; you can redistribute it and/or modify it under
+ * the terms of the GNU Lesser General Public License version 2.1, as published
+ * by the Free Software Foundation.
+ *
+ * This library is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License along
+ * with this library; if not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: LGPL-2.1-only
+ */
+
 /* Build-time configuration of the C99 Faddeeva kernels.
  *   FAD_N : Weideman order, core with |Im z| >= 1 (24, 32 or 44; default 44)
  *   FAD_M : asymptotic order in the wings (11, 13, 17 or 23; default 17)

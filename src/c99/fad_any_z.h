@@ -1,3 +1,22 @@
+/* Copyright (C) 2026 Simone Riva
+ *
+ * This file is part of Faddeeva-Function.
+ *
+ * This library is free software; you can redistribute it and/or modify it under
+ * the terms of the GNU Lesser General Public License version 2.1, as published
+ * by the Free Software Foundation.
+ *
+ * This library is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License along
+ * with this library; if not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: LGPL-2.1-only
+ */
+
 /* Faddeeva function w(z) = exp(-z^2) erfc(-iz) for arbitrary complex z, pure C99
  * (also valid C++). Methods, by region (z' = z for Im z >= 0, -z for Im z < 0):
  *   |z|^2 < 1        : Maclaurin series sum (iz)^n / Gamma(n/2 + 1), 40 terms, on z
