@@ -1,6 +1,6 @@
 # Faddeeva Function
 
-Fast and accurate Faddeeva function $w(z)=e^{-z^2}\operatorname{erfc}(-iz)$ and Voigt profiles: vectorizable C99 kernels, a C++17 interface and the Python package `fastwofz`.
+Fast and accurate Faddeeva function $w(z)=e^{-z^2}\mathrm{erfc}(-iz)$ and Voigt profiles: vectorizable C99 kernels, a C++17 interface and the Python package `fastwofz`.
 
 ## Python installation
 

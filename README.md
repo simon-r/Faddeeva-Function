@@ -1,10 +1,11 @@
-# Faddeeva w(z): fixed-y and any-z kernels (C99 and C++)
+# Faddeeva w(z)
+## fixed-y and any-z kernels (C99 and C++)
 
 ![Faddeeva function w(z) on the complex plane: domain colouring, log10|w|, Re w, Im w and Voigt profiles](src/docs/faddeeva_colormap.png)
 
 Output of `python/demo_colormap.py`. The timings in the figure title were measured on a Core i7-9750H (AVX2), not on the Xeon used for the other measurements in this file.
 
-Vectorizable kernels for $w(z)=e^{-z^2}\operatorname{erfc}(-iz)$: one family for constant $y=\Im z$ (x on a grid, Voigt profiles) and one for arbitrary $z$. The core is the **pure C99** code in `c99/`, which also compiles as C++17. The C++17 headers in `cpp/` are only an interface: every call goes to the C99 functions, so results and timings are the same. The package includes benchmarks and tests against mpmath references. The MIT Faddeeva package, used only for comparison, is downloaded by `make`.
+Vectorizable kernels for $w(z)=e^{-z^2}\mathrm{erfc}(-iz)$: one family for constant $y=\Im z$ (x on a grid, Voigt profiles) and one for arbitrary $z$. The core is the **pure C99** code in `c99/`, which also compiles as C++17. The C++17 headers in `cpp/` are only an interface: every call goes to the C99 functions, so results and timings are the same. The package includes benchmarks and tests against mpmath references. The MIT Faddeeva package, used only for comparison, is downloaded by `make`.
 
 **Python:** to install and use the package `fastwofz`, see [README_py.md](README_py.md).
 
@@ -15,11 +16,11 @@ The code is in [src/](src/): all the paths and commands in this file are relativ
 | constant y, x on a grid | `fad_fixed_y_init(y, &f)`, `fad_fixed_y_eval / _eval_split / _one(&f, ...)`; fast: `fad_fixed_y_eval_fast / _eval_split_fast(&f, ...)` | `w_fixed_y(y).eval / eval_split / operator()` |
 | any z, arrays | `fad_any_z_eval(x, y, n, wr, wi)` (high accuracy), `fad_any_z_eval_fast(x, y, n, wr, wi)` (fast) | `w_any_z::eval(x, y, n, wr, wi)` |
 | any z, one value | `fad_any_z_one(a, b, &wr, &wi)`, `fad_any_z_w(double complex)` | `faddeeva_any_z::w(a, b)`, `w(std::complex)` |
-| $\Re w$ only (Voigt $K(x,y)=\Re w(x+iy)$) | `fad_any_z_re_one(a, b)`, `fad_any_z_re_eval(x, y, n, wr)`, `fad_fixed_y_re_one(&f, x)`, `fad_fixed_y_re_eval(&f, x, n, wr)` | – |
+| $\Re w$ only: Voigt $K(x,y)=\Re w(x+iy)$ | `fad_any_z_re_one(a, b)`, `fad_any_z_re_eval(x, y, n, wr)`, `fad_fixed_y_re_one(&f, x)`, `fad_fixed_y_re_eval(&f, x, n, wr)` | – |
 
 C99 signature convention: inputs first (all `const`), then outputs. The only API difference from the 2026-12-11 version is the argument order of `fad_fixed_y_init(const double y, fad_fixed_y *f)`. Output arrays must not overlap input arrays. `fad_fixed_y` accepts any real y, including 0, negative values, inf and NaN. `fad_fixed_y_eval_split` accepts any x: if x is not in non-decreasing order or contains NaN, it detects this (one vectorized pass of comparisons) and computes as `fad_fixed_y_eval`.
 
-**Two variants for arrays (since 2026-12-13).** The functions without a suffix are the high-accuracy variant (the version of the evening of 2026-12-12). The `_fast` functions (`fad_any_z_eval_fast`, `fad_fixed_y_eval_fast`, `fad_fixed_y_eval_split_fast`) have the same signature and differ only in the region $1\le\lvert z\rvert<8$, $\lvert\Im z\rvert<1$, where they use the array method of 2026-12-11 (Weideman; for $\lvert\Im z\rvert<0.1$, Weideman on the real axis + Taylor in $i\,\Im z$ + $e^{-z^2}$). They are faster there, but $\Re w$ loses accuracy near the real axis: up to about 170 κu instead of 10 (tables in "Measured results"). The disk $\lvert z\rvert<1$ (Maclaurin), the wings, the special values and the flags are the same as in the accurate variant. The one-value call and the $\Re w$-only functions (Voigt) exist only in high accuracy.
+**Two variants for arrays (since 2026-12-13).** The functions without a suffix are the high-accuracy variant (the version of the evening of 2026-12-12). The `_fast` functions (`fad_any_z_eval_fast`, `fad_fixed_y_eval_fast`, `fad_fixed_y_eval_split_fast`) have the same signature and differ only in the region $1\le\lvert z\rvert\lt8$, $\lvert\Im z\rvert\lt1$, where they use the array method of 2026-12-11 (Weideman; for $\lvert\Im z\rvert\lt0.1$, Weideman on the real axis + Taylor in $i\Im z$ + $e^{-z^2}$). They are faster there, but $\Re w$ loses accuracy near the real axis: up to about 170 κu instead of 10 (tables in "Measured results"). The disk $\lvert z\rvert\lt1$ (Maclaurin), the wings, the special values and the flags are the same as in the accurate variant. The one-value call and the $\Re w$-only functions (Voigt) exist only in high accuracy.
 
 The `_re_` functions give the same $\Re w$ as the full functions, bit for bit (checked by `make test` on all the sets and on the special values), for any y. They are faster only in the trapezoidal region, where the sums for $\Im w$ are skipped.
 
@@ -78,15 +79,15 @@ In the rest of this file, `make test`, `make compare` and the other `make <progr
 
 ## C99 method
 
-Regions, with $z'=z$ for $\Im z\ge0$ and $z'=-z$ for $\Im z<0$:
+Regions, with $z'=z$ for $\Im z\ge0$ and $z'=-z$ for $\Im z\lt0$:
 
 | region | method |
 |---|---|
-| $\lvert z\rvert<1$ | Maclaurin series $\sum_n (iz)^n/\Gamma(n/2+1)$, 40 terms, Goertzel on $iz$, evaluated at $z$ itself (no reflection) |
-| $1\le\lvert z\rvert<8$, $\lvert\Im z\rvert<1$ | modified trapezoidal rule with 14 nodes (Al Azah and Chandler-Wilde 2021, [arXiv:2010.05659](https://arxiv.org/abs/2010.05659)); reflection and pole term inside the kernel, sums term by term |
-| $\lvert z\rvert<8$, $\lvert\Im z\rvert\ge1$ | Weideman (1994) $N=44$ at $z'$, then $w(z)=2e^{-z^2}-w(-z)$ for $\Im z<0$ |
-| same, `_fast` variant | $\lvert\Im z'\rvert\ge0.1$: Weideman $N=44$; $\lvert\Im z'\rvert<0.1$: Weideman on the real axis for $D(x')=\Im w(x')$, then Taylor in $iy'$ with $e_{k+1}=-(a e_k+b e_{k-1})/(k+1)$, $a=2x'y'$, $b=2y'^2$, 15 terms, plus $e^{-z^2}$ (method of 2026-12-11); a single Weideman pass for the whole region |
-| $\lvert z\rvert\ge8$ | Laplace asymptotic series $M=17$ (scaled against overflow) plus the Stokes term $e^{-z^2}$ for $\Im z'<0.1$ where it is not negligible; $\Im z<0$: $2e^{-z^2}-w(-z)$ |
+| $\lvert z\rvert\lt1$ | Maclaurin series $\sum_n (iz)^n/\Gamma(n/2+1)$, 40 terms, Goertzel on $iz$, evaluated at $z$ itself (no reflection) |
+| $1\le\lvert z\rvert\lt8$, $\lvert\Im z\rvert\lt1$ | modified trapezoidal rule with 14 nodes (Al Azah and Chandler-Wilde 2021, [arXiv:2010.05659](https://arxiv.org/abs/2010.05659)); reflection and pole term inside the kernel, sums term by term |
+| $\lvert z\rvert\lt8$, $\lvert\Im z\rvert\ge1$ | Weideman (1994) $N=44$ at $z'$, then $w(z)=2e^{-z^2}-w(-z)$ for $\Im z\lt0$ |
+| same, `_fast` variant | $\lvert\Im z'\rvert\ge0.1$: Weideman $N=44$; $\lvert\Im z'\rvert\lt0.1$: Weideman on the real axis for $D(x')=\Im w(x')$, then Taylor in $iy'$ with $e_{k+1}=-(a e_k+b e_{k-1})/(k+1)$, $a=2x'y'$, $b=2y'^2$, 15 terms, plus $e^{-z^2}$ (method of 2026-12-11); a single Weideman pass for the whole region |
+| $\lvert z\rvert\ge8$ | Laplace asymptotic series $M=17$ (scaled against overflow) plus the Stokes term $e^{-z^2}$ for $\Im z'\lt0.1$ where it is not negligible; $\Im z\lt0$: $2e^{-z^2}-w(-z)$ |
 
 - The main change from 2026-12-11 is the trapezoidal rule near the axis in place of Weideman + Taylor in $iy$: that formula computed $\Re w$ as the difference $2/\sqrt\pi-2xD(x)$ and lost up to 160 κu on $\Re w$.
 - **Trapezoidal rule, differences from the nodes:** $a^2$ is computed exactly (`two_prod`, i.e. FMA or Dekker) and the difference $a^2-t_k^2$ is formed before adding the remainder. Near a node the subtraction is exact, whereas previously the rounding of $a^2+b^2$ carried over up to 11.7 κu into $\Im w$; now the maximum is 7.6 κu (arrays) and 5.7 κu (one value).
@@ -96,8 +97,8 @@ Regions, with $z'=z$ for $\Im z\ge0$ and $z'=-z$ for $\Im z<0$:
 - **$\Re w$ only:** same code as the full functions. In the trapezoidal region the sums for $\Im w$ are not computed; elsewhere the cost is the same. To keep the result bit-for-bit identical even when the compiler inlines the two versions differently (for example with `FAD_NO_EXTENSIONS`, where they used to differ by up to 1.5e-14 relative at ill-conditioned points), the expressions of the trapezoidal kernel that enter $\Re w$ have their FMAs written explicitly: `-ffp-contract` has no choice left to make.
 - Experiments measured and discarded:
   - a single reciprocal (Montgomery) for the trapezoidal nodes on SSE2 too: division is not the bottleneck on this CPU;
-  - Laplace continued fraction for $5\le\lvert z\rvert<8$: it needs at least 20 terms at $\lvert z\rvert=7$ and more than 320 near the axis at $\lvert z\rvert=5$–6, each with a complex division;
-  - trapezoidal rule only for $\lvert\Im z\rvert<0.5$ (see "Known limitations");
+  - Laplace continued fraction for $5\le\lvert z\rvert\lt8$: it needs at least 20 terms at $\lvert z\rvert=7$ and more than 320 near the axis at $\lvert z\rvert=5$–6, each with a complex division;
+  - trapezoidal rule only for $\lvert\Im z\rvert\lt0.5$ (see "Known limitations");
   - $M=15$ in the wings with radius 8: $\Re w$ reaches 14–15 κu near $\lvert z\rvert=8$ (sets near_axis, boundaries, ring8, stokes), above the threshold of 10;
   - $N=12$ trapezoidal nodes: passes the tests, but with no measurable gain (±3%) and with $\Im w$ going from 5.7 to 6.3 κu in the one-value call;
   - one-value Weideman with 8 chains (41 ns against 36.5, worse $\Re w$) and one-value wings with 4 chains (no gain);
@@ -128,10 +129,10 @@ Xeon (Sapphire Rapids) AVX-512 VM at 2.1 GHz, GCC 13, Makefile flags. **These me
 | stokes | 1203 | 2.0 / 1.5 / 2.0 | 2.0 / 1.9 / 2.0 | 2.0 / 1.5 / 2.0 | 2.0 / 1.9 / 2.0 | 79 / 160 |
 | lines2 | 15323 | 6.4 / 6.4 / 6.3 | 4.3 / 7.2 / 4.4 | 6.4 / 6.4 / 10.1 | 4.8 / 7.2 / 10.1 | 67 / 1351 |
 
-- mac, trapb, fresh, zeros and lines2 are the independent sets of the second review; ring8 (4000 points with $8\le\lvert z\rvert<8.01$, half of them near the axis) checks the border between the trapezoidal region and the wings; `make fresh SEED=...` generates a new one.
+- mac, trapb, fresh, zeros and lines2 are the independent sets of the second review; ring8 (4000 points with $8\le\lvert z\rvert\lt8.01$, half of them near the axis) checks the border between the trapezoidal region and the wings; `make fresh SEED=...` generates a new one.
 - On the lines, the `fad_fixed_y` functions (eval, eval_split, one) have the same errors as `fad_any_z_eval` and `fad_any_z_one`.
 - Thresholds of `make test`: $\kappa_N u\le10$, Re ≤ 10 κu, Im ≤ 20 κu; in addition $\lvert\Delta w\rvert/\lvert w\rvert\le3\cdot10^{-15}$ where $\kappa_N\le10$. Near the zeros of $w$ (set zeros, raw relative error 1.2e-7) only the κ-scaled measure matters. On the lines the fixed relative threshold 5e-15 is gone: it failed on lines2, even for the earlier version, where $\Re w$ is ill-conditioned.
-- `make test` also checks the floating point flags for finite inputs with a finite result: no function may raise `FE_INVALID` or `FE_DIVBYZERO`; `fad_any_z_one` must not raise `FE_OVERFLOW`, and neither must `fad_any_z_eval` if compiled with `-DFAD_CAP_HUGE=1`. Previously the sets huge and lines2 raised `FE_OVERFLOW` in the one-value call too (squares of $\lvert z\rvert>10^{154}$ in the choice of the region); with the default `FAD_CAP_HUGE=0` the arrays still raise it, and the test prints it without counting it as an error.
+- `make test` also checks the floating point flags for finite inputs with a finite result: no function may raise `FE_INVALID` or `FE_DIVBYZERO`; `fad_any_z_one` must not raise `FE_OVERFLOW`, and neither must `fad_any_z_eval` if compiled with `-DFAD_CAP_HUGE=1`. Previously the sets huge and lines2 raised `FE_OVERFLOW` in the one-value call too (squares of $\lvert z\rvert\gt10^{154}$ in the choice of the region); with the default `FAD_CAP_HUGE=0` the arrays still raise it, and the test prints it without counting it as an error.
 - The MIT column comes from `make compare` (table 2). The old C99 code of 2026-12-11 had Re up to 158 κu (near_axis); the old `fad_fixed_y` gave a relative error on $\Re w$ of up to 3e-3 (y = 1e-12) and 0.64 on the set stokes.
 
 **Fast variant** (`fad_any_z_eval_fast`; on the lines also `fad_fixed_y_eval_fast` and `eval_split_fast`, with the same maxima except for stokes, 1.9 / 1.9 / 1.9), AVX-512, same measure, next to the high-accuracy array:
@@ -151,8 +152,8 @@ Xeon (Sapphire Rapids) AVX-512 VM at 2.1 GHz, GCC 13, Makefile flags. **These me
 | lines0 (y = 0 .. 7) | 3.6 / 3.6 / 7.1 | 7.1 / 69 / 8.5 |
 | lines2 | 6.4 / 6.4 / 6.3 | 9.1 / 155 / 19.0 |
 
-- Normwise, the fast variant stays close to high accuracy ($\kappa_N u\le11.1$ on all builds, $\lvert\Delta w\rvert/\lvert w\rvert\le2.4\cdot10^{-15}$ where $\kappa_N\le10$). It loses accuracy on $\Re w$ near the real axis, where $\Re w\approx e^{-x^2}$ is small compared with $\Im w$: up to 158–168 κu, i.e. a relative error on $\Re w$ of up to 1.2e-12 (lines2) and 5.8e-13 (trapb). This is the error of the 2026-12-11 method (Taylor: $\Re w$ comes from the difference $2/\sqrt\pi-2xD(x)$), unchanged. $\Im w$ reaches 19.7 κu.
-- In the disk $\lvert z\rvert<1$ the fast variant uses Maclaurin, like high accuracy: there the 2026-12-11 version gave 20.4 / 20.4 / 18.1 κu and was slower (measured in `any_z/piano_fast.md` of the project files).
+- Normwise, the fast variant stays close to high accuracy ($\kappa_N u\le11.1$ on all builds, $\lvert\Delta w\rvert/\lvert w\rvert\le2.4\cdot10^{-15}$ where $\kappa_N\le10$). It loses accuracy on $\Re w$ near the real axis, where $\Re w\approx e^{-x^2}$ is small compared with $\Im w$: up to 158–168 κu, i.e. a relative error on $\Re w$ of up to 1.2e-12 (lines2) and 5.8e-13 (trapb). This is the error of the 2026-12-11 method (Taylor: the difference $2/\sqrt\pi-2xD(x)$ gives $\Re w$), unchanged. $\Im w$ reaches 19.7 κu.
+- In the disk $\lvert z\rvert\lt1$ the fast variant uses Maclaurin, like high accuracy: there the 2026-12-11 version gave 20.4 / 20.4 / 18.1 κu and was slower (measured in `any_z/piano_fast.md` of the project files).
 - Thresholds of `make test` for the `_fast` functions: 1.5 times the maximum measured on 8 builds (AVX-512, AVX2, SSE2 without FMA, clang, `FAD_NO_EXTENSIONS`, `FAD_USE_FMA=0`, NEON, SVE2), rounded up: $\kappa_N u\le16.7$, $\lvert\Delta w\rvert/\lvert w\rvert\le3.7\cdot10^{-15}$ where $\kappa_N\le10$, Re ≤ 252 κu, Im ≤ 29.6 κu. Measured maxima: 11.1, 2.42e-15, 167.6 (SSE2 and `FAD_USE_FMA=0`, lines2), 19.7. `make test` also checks that `eval_split_fast` on unsorted x gives the same values as `eval_fast`, and checks the special values and the `FE_INVALID`/`FE_DIVBYZERO` flags of the fast functions.
 
 `make test` passes (final sources) on: AVX-512 (Makefile default), AVX2 (`ARCH=-march=haswell VEC=`), SSE2 without FMA (`ARCH= VEC=`), clang 18, `FAD_NO_EXTENSIONS`, `FAD_USE_FMA=0` with `-ffp-contract=off`, `FAD_SEL_INTRINSICS` with AVX-512 and with AVX2, `FAD_SEL_IDX8=1` on SSE2, `FAD_CAP_HUGE=1` (also with clang), aarch64 NEON and SVE2 under qemu with 128-, 512- and 2048-bit vectors (rerun on 2026-12-13 with the fast variant on all these builds). The flag check passes everywhere, ARM included. The C99 sources compile as C++17 with `-pedantic-errors` (g++ and clang++). Python (`make python`), `make example`, `make demo`, `make compare` and `make bench_rand` run.
@@ -195,17 +196,17 @@ Xeon (Sapphire Rapids) AVX-512 VM at 2.1 GHz, GCC 13, Makefile flags. **These me
 
 - In the trapezoidal region alone, with a more targeted benchmark (minimum of 6 alternating runs, same session), the fast variant performs like the 2026-12-11 array: AVX-512 6.4 against 6.9 ns with y of mixed sign and 4.4 against 4.3 with y ≥ 0; AVX2 11.5 against 11.7; SSE2 25.5 against 25.7. In the same measurement the high-accuracy variant takes 10.2 / 16.1 / 39 ns, the same (within the noise) as the one delivered on the evening of 2026-12-12.
 - Outside the trapezoidal region the two variants run the same code; the differences in the table are noise.
-- In fixed_y the gain only shows on the points with $1\le\lvert x\rvert<8$: on the lines over $[-60,60]$ they are about 12%, so the total difference is small.
-- The first version of the fast variant had Weideman and Weideman-on-the-axis + Taylor as two separate classes, each with its own selection: with y of mixed sign it cost 10.1 ns against 6.8 for the 2026-12-11 version. Now, as in the 2026-12-11 version, a single Weideman pass covers the whole region (on the real axis for the points with $\lvert\Im z\rvert<0.1$) and the Taylor step works only on the points near the axis, taking $D(x')$ from that pass.
+- In fixed_y the gain only shows on the points with $1\le\lvert x\rvert\lt8$: on the lines over $[-60,60]$ they are about 12%, so the total difference is small.
+- The first version of the fast variant had Weideman and Weideman-on-the-axis + Taylor as two separate classes, each with its own selection: with y of mixed sign it cost 10.1 ns against 6.8 for the 2026-12-11 version. Now, as in the 2026-12-11 version, a single Weideman pass covers the whole region (on the real axis for the points with $\lvert\Im z\rvert\lt0.1$) and the Taylor step works only on the points near the axis, taking $D(x')$ from that pass.
 
-**Where high accuracy is slower.** In the region $1\le\lvert z\rvert<8$, $\lvert\Im z\rvert<1$ the trapezoidal rule on arrays costs 10–14 ns per point with AVX-512, against about 6.5 ns for Weideman + Taylor (2026-12-11 version and fast variant), which however loses accuracy on $\Re w$ near the axis. If you do not need an accurate $\Re w$ near the axis, you can use the `_fast` functions. With `-DFAD_TRAP_YMAX=0.5` high accuracy gets a little faster on those cases, but Re rises to 10.6 κu (arrays) and 16.6 κu (one value) on the lines, above the threshold of `make test`.
+**Where high accuracy is slower.** In the region $1\le\lvert z\rvert\lt8$, $\lvert\Im z\rvert\lt1$ the trapezoidal rule on arrays costs 10–14 ns per point with AVX-512, against about 6.5 ns for Weideman + Taylor (2026-12-11 version and fast variant), which however loses accuracy on $\Re w$ near the axis. If you do not need an accurate $\Re w$ near the axis, you can use the `_fast` functions. With `-DFAD_TRAP_YMAX=0.5` high accuracy gets a little faster on those cases, but Re rises to 10.6 κu (arrays) and 16.6 κu (one value) on the lines, above the threshold of `make test`.
 
 ### `bench_rand N [points_per_line] [seed]`
 
 Run it with `build/bench_rand N P seed`. It uses the downloaded MIT sources, like `compare`.
 
 - **A. Lines of constant y:** N points on N/P lines (P=1000 by default) with $y$ log-uniform in $[10^{-4},10]$ and $x$ uniform in $[-30,30]$, sorted. MIT, fixed_y (`eval_split`, `eval`, `one`) and any_z (arrays and one call per value) run on the same points; apart from MIT, all are C99.
-- **B1. Plane:** N points uniform in $\lvert x\rvert<30$, $\lvert y\rvert<10$, in both half planes and unsorted.
+- **B1. Plane:** N points uniform in $\lvert x\rvert\lt30$, $\lvert y\rvert\lt10$, in both half planes and unsorted.
 - **B2. Log-polar:** N points with $\lvert z\rvert$ in $[10^{-4},10^3]$, all angles, chosen so that $w$ stays finite.
 
 B1 and B2 use only any_z and MIT.
@@ -250,9 +251,9 @@ Timings measured here (Xeon AVX-512 VM, 1200×1200 grid over [-6,6]²): `w_reim`
 ## Known limitations
 
 - Near the zeros of $w$ (or of one of its components) the relative error is not bounded. This holds for any method.
-- **$\Im z<0$ with large $e^{-z^2}$:** $w=2e^{-z^2}-w(-z)$ is ill-conditioned where the two terms cancel; the error stays within a few κu (set negative_y), but the one-value call and the array can differ by up to ~1e-14 relative at points such as $z\approx-1.99-1.35i$. A double-double variant is out of scope for now.
+- **$\Im z\lt0$ with large $e^{-z^2}$:** $w=2e^{-z^2}-w(-z)$ is ill-conditioned where the two terms cancel; the error stays within a few κu (set negative_y), but the one-value call and the array can differ by up to ~1e-14 relative at points such as $z\approx-1.99-1.35i$. A double-double variant is out of scope for now.
 - **Trapezoidal rule and speed:** see "Where high accuracy is slower". `FAD_TRAP_YMAX` moves the border with Weideman: 1.0 (default) meets the accuracy thresholds, 0.5 is faster and less accurate on Re w.
-- **Fast variant:** $\Re w$ up to ~170 κu (relative error up to ~1e-12) near the real axis in the region $1\le\lvert z\rvert<8$; do not use it where $\Re w$ (Voigt) is needed at full accuracy. It exists only for arrays; `make compare` and `make bench_rand` measure only the high-accuracy functions.
+- **Fast variant:** $\Re w$ up to ~170 κu (relative error up to ~1e-12) near the real axis in the region $1\le\lvert z\rvert\lt8$; do not use it where $\Re w$ (Voigt) is needed at full accuracy. It exists only for arrays; `make compare` and `make bench_rand` measure only the high-accuracy functions.
 - **Floating point flags:** for finite inputs with a finite result the functions raise neither `FE_INVALID` nor `FE_DIVBYZERO`, and the one-value call does not raise `FE_OVERFLOW` (checked on all the sets with GCC 13, clang 18 and on ARM under qemu). The arrays can raise `FE_OVERFLOW` for $\lvert z\rvert\gtrsim10^{154}$, unless compiled with `-DFAD_CAP_HUGE=1`; code that runs with floating point exceptions enabled as traps (`feenableexcept`) must use that option. Clang assumes by default that the flags do not matter and could speculate computations: with clang 18 the check passes (also with `FAD_CAP_HUGE=1`), but this is not guaranteed on other versions. `FE_UNDERFLOW` and `FE_INEXACT` are not checked.
 - **Input order on NEON:** measured with the old C++ header (method of 2026-12-11), not repeated with the current one: with GCC on NEON and `-ffp-contract=fast` a point can change by 1–2 ulp depending on its position in the array (7 points out of 12111). `make test` accepts differences up to 1e-15 and prints the count.
 - In C, `fad_any_z.h` includes `<complex.h>` for `fad_any_z_w`: the macro `I` stays defined in the code that includes it.
