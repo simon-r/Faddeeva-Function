@@ -1,1 +1,1 @@
-# Faddeeva-Function
+# Faddeeva Function
