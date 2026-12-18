@@ -1,18 +1,19 @@
 """Python bindings (ctypes + numpy) of the pure-C99 Faddeeva kernels.
 
-    import numpy as np, faddeeva_c99 as fc
+    import numpy as np, fastwofz as fw
 
-    fc.w(1.0 + 0.5j)                      # any z, scalar -> complex
-    fc.w(np.array([...], complex))        # any z, any shape, both half planes
-    wr, wi = fc.w_reim(x, y)              # same on separate real arrays (no complex copies)
-    fc.w_fixed_y(x, y=0.1)                # constant Im z = y (any real y), x real array
-    f = fc.FixedY(0.1); f(x)              # same, evaluator reused
-    fc.w_reim(x, y, fast=True)            # fast variant (also w, w_fixed_y, FixedY.__call__):
+    fw.w(1.0 + 0.5j)                      # any z, scalar -> complex
+    fw.w(np.array([...], complex))        # any z, any shape, both half planes
+    wr, wi = fw.w_reim(x, y)              # same on separate real arrays (no complex copies)
+    fw.w_fixed_y(x, y=0.1)                # constant Im z = y (any real y), x real array
+    f = fw.FixedY(0.1); f(x)              # same, evaluator reused
+    fw.w_reim(x, y, fast=True)            # fast variant (also w, w_fixed_y, FixedY.__call__):
                                           # 11/12 method in 1 <= |z| < 8, |y| < 1, Re w less
                                           # accurate near the real axis (see README)
 
-The shared library is build/libfaddeeva_c99.so (built by ``make``); another
-location can be given with the environment variable FADDEEVA_C99_LIB.
+The shared library libfaddeeva_c99 is compiled by ``pip install`` into this folder;
+in a source tree, build/ (filled by ``make``) is searched too. Another location can
+be given with the environment variable FADDEEVA_C99_LIB.
 """
 import ctypes
 import os
@@ -33,8 +34,8 @@ def _find_library():
         p = os.path.normpath(os.path.join(d, "libfaddeeva_c99" + ext))
         if os.path.exists(p):
             return p
-    raise OSError("libfaddeeva_c99 not found: run 'make' in the package root "
-                  "or set FADDEEVA_C99_LIB")
+    raise OSError("libfaddeeva_c99 not found: run 'pip install .' or 'make' in the "
+                  "src folder of the repository, or set FADDEEVA_C99_LIB")
 
 
 library_path = _find_library()

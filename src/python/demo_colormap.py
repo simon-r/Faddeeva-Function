@@ -19,7 +19,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import faddeeva_c99 as fc  # noqa: E402
+import fastwofz as fw  # noqa: E402
 
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
@@ -57,10 +57,10 @@ def main():
     X, Y = np.meshgrid(xs, xs)
     Z = X + 1j * Y
 
-    W, t_c = timed(fc.w, Z)
-    print(f"library        : {fc.library_path}")
+    W, t_c = timed(fw.w, Z)
+    print(f"library        : {fw.library_path}")
     print(f"grid           : {n} x {n} = {Z.size} points, |Re z|,|Im z| <= {L}")
-    print(f"faddeeva_c99.w : {t_c * 1e3:8.2f} ms  ({t_c / Z.size * 1e9:6.2f} ns/point)")
+    print(f"fastwofz.w     : {t_c * 1e3:8.2f} ms  ({t_c / Z.size * 1e9:6.2f} ns/point)")
     note = f"C99 any-z kernel: {t_c / Z.size * 1e9:.1f} ns/point on {n}x{n} points"
     try:
         from scipy.special import wofz
@@ -109,7 +109,7 @@ def main():
     ys = [1e-3, 0.1, 0.5, 1.0, 3.0]
     ramp = ["#84b9f3", "#519ced", "#257de0", "#1757ac", "#0e3d7e"]  # ordinal: light = small y
     for yv, c in zip(ys, ramp):
-        H = fc.w_fixed_y(x, yv).real
+        H = fw.w_fixed_y(x, yv).real
         ax.semilogy(x, H, color=c, lw=2)
         ax.annotate(f"y = {yv:g}", xy=(x[-1], H[-1]), xytext=(4, 0), textcoords="offset points",
                     va="center", fontsize=9, color="0.2")

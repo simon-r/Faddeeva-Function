@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastwofz"
+version = "0.1.0"
+description = "Fast and accurate Faddeeva function w(z) and Voigt profiles for NumPy (vectorized C99 kernels)"
+readme = "README_py.md"
+license = "LGPL-2.1-only"
+license-files = ["LICENSE"]
+authors = [{ name = "Simone Riva" }]
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+keywords = ["faddeeva", "wofz", "voigt", "plasma dispersion", "complex error function", "erfc", "simd"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+[project.optional-dependencies]
+demo = ["matplotlib", "scipy"]
+
+[project.urls]
+Homepage = "https://github.com/simon-r/Faddeeva-Function"
+
+[tool.setuptools]
+packages = ["fastwofz"]
+package-dir = { "" = "python" }
+include-package-data = false
