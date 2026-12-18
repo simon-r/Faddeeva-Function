@@ -1,0 +1,149 @@
+/* Build-time configuration of the C99 Faddeeva kernels.
+ *   FAD_N : Weideman order, core with |Im z| >= 1 (24, 32 or 44; default 44)
+ *   FAD_M : asymptotic order in the wings (11, 13, 17 or 23; default 17)
+ *   FAD_BLOCK : lanes of the blocked recurrence (default 64; 32 is better with
+ *               256-bit vectors)
+ *   FAD_USE_FMA=0|1 : force the FMA decision (default: detected, see below)
+ *   FAD_NO_EXTENSIONS : no compiler extension (attributes, pragmas, intrinsics): plain ISO C99
+ *   FAD_SEL_INTRINSICS: x86 intrinsics (AVX-512 or AVX2) for the selection of the points of
+ *                       each region in the array functions (opt-in, see below)
+ *   FAD_SEL_IDX8=0|1 : index lists 8 at a time or per lane (default: by target, see below)
+ *   FAD_CAP_HUGE=0|1 : array functions only (the single-value ones never raise it): 1 = no
+ *               spurious FE_OVERFLOW for |z| > ~1e154 (|x|, |y| capped at 2^500 where only
+ *               the region is decided), 3-9% slower (VM Xeon, AVX-512 and AVX2); 0 (default)
+ *               = faster, FE_OVERFLOW may be raised for |z| > ~1e154. Same results.
+ *   FAD_TRAP_DIVGROUP=1|4 : nodes of the trapezoidal rule per shared division (default
+ *               4, or 1 on x86 without AVX-512); see fad_internal.h for the other
+ *               region parameters (FAD_TRAP_N, FAD_TRAP_YMAX, FAD_MAC_N)
+ * Pass them with -D when compiling the .c files.
+ *
+ * The sources are C99 and also valid C++ (C++11 .. C++17 and later, compiled as C++ with
+ * e.g. g++ -x c++): `restrict` goes through FAD_RESTRICT, there are no VLAs, compound
+ * literals, designated initializers or implicit void* conversions.
+ *
+ * The C99 sources contain no intrinsics and no target-specific code: x86 (SSE2 ..
+ * AVX-512), ARM (NEON, SVE, SVE2), POWER, RISC-V are all served by the same loops,
+ * written so that GCC and Clang auto-vectorize them also on targets without masked
+ * instructions (selects are bitwise, no data-dependent control flow in the kernels). */
+#ifndef FADDEEVA_C99_CONFIG_H
+#define FADDEEVA_C99_CONFIG_H
+
+#ifndef FAD_N
+#define FAD_N 44
+#endif
+#ifndef FAD_M
+#define FAD_M 17
+#endif
+#ifndef FAD_BLOCK
+#define FAD_BLOCK 64
+#endif
+
+#define FAD_CAT3_(a, b, c) a##b##c
+#define FAD_CAT3(a, b, c) FAD_CAT3_(a, b, c)
+#define FAD_A_TAB FAD_CAT3(fad_w, FAD_N, _A)
+#define FAD_L FAD_CAT3(FAD_W, FAD_N, _L)
+#define FAD_C_TAB FAD_CAT3(fad_a, FAD_M, _C)
+#define FAD_THRESHOLD FAD_CAT3(FAD_A, FAD_M, _THRESHOLD)
+
+/* fma() only where the hardware has it: FP_FAST_FMA (C99, math.h) or the compilers'
+ * target macros. Otherwise fma() would be a slow library call: FAD_FMA falls back to
+ * a*b+c and the exact products use Dekker's splitting (same accuracy, more flops).
+ * The hot loops call FAD_FMA explicitly, so FMA is used also in ISO mode, where GCC
+ * does not contract a*b+c by itself (-ffp-contract=off is the default of -std=c99).
+ * With FAD_USE_FMA=0 on a machine with FMA, also pass -ffp-contract=off (Dekker). */
+#include <math.h>
+#if defined(FAD_USE_FMA)
+#define FAD_HAVE_FMA FAD_USE_FMA
+#elif defined(FP_FAST_FMA) || defined(__FP_FAST_FMA) || defined(__FMA__) || defined(__ARM_FEATURE_FMA) || \
+    defined(__aarch64__) || defined(_M_ARM64) || (defined(_MSC_VER) && defined(__AVX2__))
+#define FAD_HAVE_FMA 1
+#else
+#define FAD_HAVE_FMA 0
+#endif
+
+#if FAD_HAVE_FMA
+#define FAD_FMA(a, b, c) fma((a), (b), (c))
+#else
+#define FAD_FMA(a, b, c) ((a) * (b) + (c))
+#endif
+
+/* restrict: keyword in C99, extension in C++ (GCC, Clang, MSVC, Intel) */
+#if defined(__cplusplus)
+#if !defined(FAD_NO_EXTENSIONS) && (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
+#define FAD_RESTRICT __restrict
+#else
+#define FAD_RESTRICT
+#endif
+#else
+#define FAD_RESTRICT restrict
+#endif
+
+/* compile-time check, valid in C99 and C++ (no _Static_assert / static_assert needed):
+ * a negative array size when cond is false */
+#define FAD_CAT2_(a, b) a##b
+#define FAD_CAT2(a, b) FAD_CAT2_(a, b)
+#define FAD_STATIC_ASSERT(cond, tag) typedef char FAD_CAT2(fad_static_assert_, tag)[(cond) ? 1 : -1]
+
+/* always-inline, 64-byte stack alignment and unroll hints: compiler extensions, empty
+ * for strict ISO C99 compilers (they are performance hints only) */
+#if !defined(FAD_NO_EXTENSIONS) && (defined(__GNUC__) || defined(__clang__))
+#define FAD_INLINE static inline __attribute__((always_inline))
+#define FAD_NOINLINE __attribute__((noinline))
+#define FAD_ALIGN64 __attribute__((aligned(64)))
+#if defined(__clang__)
+#define FAD_UNROLL _Pragma("unroll")
+#else
+#define FAD_UNROLL _Pragma("GCC unroll 16")
+#endif
+#elif !defined(FAD_NO_EXTENSIONS) && defined(_MSC_VER)
+#define FAD_INLINE static __forceinline
+#define FAD_NOINLINE __declspec(noinline)
+#define FAD_ALIGN64
+#define FAD_UNROLL
+#else
+#define FAD_INLINE static inline
+#define FAD_NOINLINE
+#define FAD_ALIGN64
+#define FAD_UNROLL
+#endif
+
+/* index lists of the selection (array functions): 8 indices per vector store, or one per
+ * lane. The 8-wide form needs a byte -> 32-bit widening instruction (SSE4.1 pmovzxbd, AVX2,
+ * NEON, SVE); on x86 without SSE4.1 (baseline SSE2) the per-lane loop was 5-13% faster on
+ * mixed input, with AVX-512 the 8-wide form up to 14% faster (VM Xeon; ARM not measured).
+ * -DFAD_SEL_IDX8=0|1 forces the choice. */
+#ifndef FAD_SEL_IDX8
+#if (defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)) && !defined(__SSE4_1__) && \
+    !defined(__AVX__)
+#define FAD_SEL_IDX8 0
+#else
+#define FAD_SEL_IDX8 1
+#endif
+#endif
+
+#ifndef FAD_CAP_HUGE
+#define FAD_CAP_HUGE 0
+#endif
+
+/* opt-in (-DFAD_SEL_INTRINSICS), x86 only: AVX-512 (compress / expand) or AVX2 (permutation
+ * tables) for the selection of the points of each region in the array functions. Off by
+ * default: on the test machine (Xeon, AVX-512) both were slower than the portable index
+ * lists (e.g. 8.3 -> 9.8 ns per value on mixed input). Every other CPU: portable C99. */
+#if defined(FAD_SEL_INTRINSICS) && !defined(FAD_NO_EXTENSIONS) && (defined(__x86_64__) || defined(_M_X64))
+#if defined(__AVX512F__)
+#define FAD_SEL_AVX512 1
+#elif defined(__AVX2__)
+#define FAD_SEL_AVX2 1
+#endif
+#endif
+
+/* single-value kernels vectorize inside one call over 2 or 4 lanes: on x86 with AVX-512,
+ * GCC would otherwise widen them to 512 bits (slow 512-bit division, wasted lanes) */
+#if !defined(FAD_NO_EXTENSIONS) && defined(__GNUC__) && !defined(__clang__) && defined(__AVX512F__) && \
+    (defined(__x86_64__) || defined(__i386__))
+#define FAD_ONE_VEC __attribute__((target("prefer-vector-width=256")))
+#else
+#define FAD_ONE_VEC
+#endif
+
+#endif
