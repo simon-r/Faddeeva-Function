@@ -34,7 +34,7 @@
 
 ARCH  ?= -march=native -mtune=native
 OPT   ?= -O3 # -ffast-math
-VEC   ?= $(if $(findstring x86_64,$(shell $(CXX) -dumpmachine)),-mprefer-vector-width=256)
+VEC   ?= $(if $(findstring x86_64,$(shell $(CXX) -dumpmachine)),-mprefer-vector-width=512)
 BUILD ?= build
 
 FLAGS    := $(OPT) $(ARCH) $(VEC) -Wall -Wextra -Ic99
