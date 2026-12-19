@@ -32,9 +32,9 @@
 # Variables: CXX CC ARCH VEC OPT BUILD, e.g. make CXX=icpx CC=icx
 # make does not see a change of the variables: run `make clean` first or use another BUILD.
 
-ARCH  ?= -march=native
-OPT   ?= -O3 -ffast-math
-VEC   ?= $(if $(findstring x86_64,$(shell $(CXX) -dumpmachine)),-mprefer-vector-width=512)
+ARCH  ?= -march=native -mtune=native
+OPT   ?= -O3 # -ffast-math
+VEC   ?= $(if $(findstring x86_64,$(shell $(CXX) -dumpmachine)),-mprefer-vector-width=256)
 BUILD ?= build
 
 FLAGS    := $(OPT) $(ARCH) $(VEC) -Wall -Wextra -Ic99
