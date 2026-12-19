@@ -70,3 +70,5 @@ dist/
 # Profiling (perf)
 perf.data
 perf.data.old
+src/bechmarks_results/
+bechmarks_results/

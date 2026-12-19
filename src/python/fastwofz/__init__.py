@@ -21,6 +21,7 @@
     import numpy as np, fastwofz as fw
 
     fw.w(1.0 + 0.5j)                      # any z, scalar -> complex
+    fw.wofz(1.0 + 0.5j)                   # scipy.special.wofz-compatible interface
     fw.w(np.array([...], complex))        # any z, any shape, both half planes
     wr, wi = fw.w_reim(x, y)              # same on separate real arrays (no complex copies)
     fw.w_fixed_y(x, y=0.1)                # constant Im z = y (any real y), x real array
@@ -39,7 +40,7 @@ import sys
 
 import numpy as np
 
-__all__ = ["w", "w_reim", "w_re", "w_fixed_y", "FixedY", "library_path"]
+__all__ = ["w", "wofz", "w_reim", "w_re", "w_fixed_y", "FixedY", "library_path"]
 
 
 def _find_library():
@@ -139,6 +140,49 @@ def w(z, fast=False):
     wr, wi = w_reim(z.real, z.imag, fast=fast)
     out = _to_complex(wr.ravel(), wi.ravel(), z.shape)
     return complex(out) if scalar else out
+
+
+def wofz(z, out=None):
+    """SciPy-compatible interface for the Faddeeva function.
+
+    ``wofz(z, out=None)`` evaluates ``exp(-z**2) * erfc(-i*z)``.  ``z`` is
+    array_like and may be real or complex.  The result is a NumPy scalar for
+    a scalar/zero-dimensional input and an ndarray for array input.
+
+    ``out`` may be a complex ndarray or a one-element tuple containing it,
+    matching ``scipy.special.wofz``.  The input array is never modified.
+    """
+    z_array = np.asarray(z, dtype=np.complex128)
+    result = w(z_array)
+    result = np.asarray(result, dtype=np.complex128)
+
+    if out is not None:
+        if isinstance(out, tuple):
+            if len(out) != 1:
+                raise TypeError("output must be an ndarray or a 1-tuple")
+            out_array = out[0]
+        elif isinstance(out, list):
+            raise TypeError("return arrays must be of ArrayType")
+        else:
+            out_array = out
+
+        if not isinstance(out_array, np.ndarray):
+            raise TypeError("return arrays must be of ArrayType")
+        try:
+            np.copyto(out_array, result, casting="same_kind")
+        except (TypeError, ValueError) as exc:
+            if out_array.dtype != np.dtype(np.complex128):
+                raise TypeError(
+                    "Cannot cast ufunc 'wofz' output "
+                    f"from dtype('complex128') to dtype('{out_array.dtype}') "
+                    "with casting rule 'same_kind'"
+                ) from exc
+            raise
+        return out_array
+
+    if z_array.ndim == 0:
+        return result[()]
+    return result
 
 
 class FixedY:

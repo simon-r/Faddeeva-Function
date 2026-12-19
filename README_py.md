@@ -22,6 +22,8 @@ import numpy as np, fastwofz as fw
 fw.w(1 + 0.5j)                                # scalar
 fw.w(np.linspace(-5, 5, 1001) + 0.1j)         # array of any shape
 fw.w_re(np.linspace(-5, 5, 1001), 0.1)        # Re w only (Voigt)
+fw.wofz(1 + 0.5j)                             # scipy.special.wofz-compatible interface
+fw.wofz(np.linspace(-5, 5, 1001), out=None)   # optional ndarray or (ndarray,) output
 ```
 
 The kernels are compiled with `-march=native`, so the installed library is optimized for the machine that builds it and may not run on an older CPU. To build a wheel for other machines, choose the target with `FASTWOFZ_ARCH` (a value of `-march`, or `none` for the compiler's default):

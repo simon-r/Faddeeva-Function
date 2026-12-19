@@ -17,7 +17,7 @@
 # SPDX-License-Identifier: LGPL-2.1-only
 
 # Faddeeva w(z): builds the library and the programs in build/. Plain `make` runs nothing.
-# The MIT Faddeeva sources (for compare and bench_rand) are downloaded into build/mit/.
+# The MIT Faddeeva sources (for compare, bench_rand and bench_tiles) are downloaded into build/mit/.
 #   make              build everything
 #   make test         all the checks below except compare (no MIT sources needed)
 #   make acc          accuracy of the C99 functions on the 16 sets data/ref_*.txt.gz
@@ -26,7 +26,9 @@
 #   make cxx_check    the C99 sources compile as C++17
 #   make check_guard  the C99 sources refuse -ffast-math, accept it with -fno-associative-math
 #   make compare      comparison with the MIT package
-#   make clean        remove build/
+#   make build/bench_tiles  build the tiled benchmark
+#   make clean        remove build/ except the downloaded MIT sources
+#   make clean_all    remove build/ including the downloaded MIT sources
 # Variables: CXX CC ARCH VEC OPT BUILD, e.g. make CXX=icpx CC=icx
 # make does not see a change of the variables: run `make clean` first or use another BUILD.
 
@@ -43,7 +45,7 @@ HDRS     := $(wildcard c99/*.h cpp/*.h tests/*.hpp)
 OBJ      := $(BUILD)/fad_fixed_y.o $(BUILD)/fad_any_z.o
 LIB      := $(BUILD)/libfaddeeva_c99.so
 C_APPS   := $(addprefix $(BUILD)/,example_c99 acc_c99 special_c99 bench_c99)
-MIT_APPS := $(addprefix $(BUILD)/,compare bench_rand)
+MIT_APPS := $(addprefix $(BUILD)/,compare bench_rand bench_tiles)
 CXX_APPS := $(addprefix $(BUILD)/,example_cpp test bench) $(MIT_APPS)
 
 MIT_URL := http://ab-initio.mit.edu
@@ -56,7 +58,7 @@ SETS       := $(patsubst data/ref_%.txt.gz,%,$(wildcard data/ref_*.txt.gz))
 SETS_LINES := lines lines0 lines2 stokes
 ACC_RUNS   := $(addprefix acc-,$(SETS))
 
-.PHONY: all clean test acc special test_cpp cxx_check check_guard compare $(ACC_RUNS)
+.PHONY: all clean clean_all test acc special test_cpp cxx_check check_guard compare $(ACC_RUNS)
 all: $(LIB) $(C_APPS) $(CXX_APPS)
 
 $(OBJ): $(BUILD)/%.o: c99/%.c $(HDRS) | $(BUILD)
@@ -78,6 +80,8 @@ $(C_APPS): $(BUILD)/%: tests/%.c $(OBJ) $(HDRS)
 	$(CC) $(CFLAGS) $(filter %.c %.o,$^) -o $@ -lm
 
 $(MIT_APPS): $(BUILD)/Faddeeva.o $(MIT_SRC)
+# The benchmark checks for non-finite results, which fast-math would optimize away.
+$(BUILD)/bench_tiles: CXXFLAGS += -fno-fast-math
 $(CXX_APPS): $(BUILD)/%: tests/%.cpp $(OBJ) $(HDRS)
 	$(CXX) $(CXXFLAGS) $(filter %.cpp %.o,$^) -o $@ -lm
 
@@ -126,4 +130,9 @@ $(BUILD):
 	mkdir -p $@
 
 clean:
+	@if [ -d $(BUILD) ]; then \
+	  find $(BUILD) -mindepth 1 -maxdepth 1 ! -name mit -exec rm -rf -- {} +; \
+	fi
+
+clean_all:
 	rm -rf $(BUILD)
