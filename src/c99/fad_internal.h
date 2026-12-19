@@ -22,32 +22,200 @@
 #ifndef FADDEEVA_C99_INTERNAL_H
 #define FADDEEVA_C99_INTERNAL_H
 
-/* Floating point reassociation is refused: the kernels rely on IEEE rounding in the order
- * written, and with -fassociative-math the results are wrong (relative errors of order 1
- * and more). Two constructions break:
+/* Compiler flags: the kernels give the same accuracy with and without -ffast-math (also
+ * -Ofast, -funsafe-math-optimizations, -fassociative-math, -ffinite-math-only, clang
+ * -ffp-model=fast; checked with GCC 11, 13, 14 and clang 18 on x86-64 and GCC 13 on
+ * aarch64; icx and MSVC /fp:fast not tried). Three constructions depend on IEEE
+ * arithmetic in the order written, and are protected:
  *   - the shifter (t + 1.5*2^52) - 1.5*2^52, which rounds t to an integer (exp, sincos and
- *     trapezoidal kernels): the compiler simplifies it to t;
- *   - the exact low parts (Dekker products, two_sum): the compiler simplifies them to 0.
- * The other parts of -ffast-math are allowed (-ffast-math -fno-associative-math, see the
- * README for what they cost).
- * GCC defines __ASSOCIATIVE_MATH__ exactly when it reassociates; __FAST_MATH__ stays defined
- * with -ffast-math -fno-associative-math, so it is not used for GCC. Clang has no macro for
- * reassociation and defines __FAST_MATH__ only for the complete -ffast-math: other flags
- * that reassociate are not detected (list in the README; `make test` finds them).
- * The check is here and not in fad_config.h because cpp/faddeeva_fixed_y.h includes that
- * file: code that only calls the functions may be compiled with any flag.
- * -DFAD_NO_FLAG_CHECK removes the check, for compilers where the detection is wrong. */
-#if !defined(FAD_NO_FLAG_CHECK)
-#if defined(__ASSOCIATIVE_MATH__) || (defined(__clang__) && defined(__FAST_MATH__)) || defined(_M_FP_FAST)
-#error "fad_*.c: floating point reassociation (-ffast-math, -Ofast, -funsafe-math-optimizations, -fassociative-math, MSVC /fp:fast) gives wrong results; -ffast-math -fno-associative-math is allowed (see README)"
-#endif
-#endif
+ *     trapezoidal kernels), the Cody-Waite reductions and the exact low parts (Dekker
+ *     products, two_sum): with reassociation a compiler simplifies them (to t, to 0, or
+ *     loses the exact first step). The value that must not be simplified goes through
+ *     the value barrier fad_keep (below): nothing (GCC without reassociation), clang's
+ *     __arithmetic_fence (clang without __FAST_MATH__: no instruction), or an XOR with an
+ *     opaque zero (GCC and clang with fast-math, other compilers); the values are the
+ *     same bit for bit as without it;
+ *   - tests for inf and NaN (x != x, isinf, !(x < c)), which -ffinite-math-only folds:
+ *     with that flag (FAD_BIT_TESTS, below) they are integer tests on the bits
+ *     (fad_isnan_bits, fad_nonfinite_bits, fad_nan_bit63); the rare paths for non-finite
+ *     inputs always test the bits;
+ *   - the sign of zero where the code fixes it (Im w(+-0 + iy) = +-0 for |z| < 1 and for
+ *     non-finite inputs), lost with -fno-signed-zeros: set from the bits. Elsewhere the
+ *     sign of a zero component comes from the arithmetic and is not guaranteed with
+ *     -fno-signed-zeros.
+ * Flush-to-zero and denormals-are-zero (linking with -ffast-math on x86): results that
+ * would be subnormal become 0, as everywhere in such a program; the wings scale without
+ * a subnormal reciprocal (no NaN for |z| near DBL_MAX).
+ * FAD_NO_FLAG_CHECK (the compile-time check of the previous versions) is accepted and has
+ * no effect. */
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "fad_coeffs.h"
 #include "fad_config.h"
+
+/* IEEE bits of a double and back (memcpy: no aliasing issue, a register move) */
+FAD_INLINE uint64_t
+fad_as_u64(const double d) {
+  uint64_t i;
+  memcpy(&i, &d, sizeof(i));
+  return i;
+}
+FAD_INLINE double
+fad_as_f64(const uint64_t i) {
+  double d;
+  memcpy(&d, &i, sizeof(d));
+  return d;
+}
+
+#define FAD_EXP_BITS UINT64_C(0x7FF0000000000000)
+#define FAD_SIGN_BIT UINT64_C(0x8000000000000000)
+/* inf or NaN / NaN, from the exponent bits: valid also with -ffinite-math-only */
+FAD_INLINE int
+fad_nonfinite_bits(const double v) {
+  return (fad_as_u64(v) & FAD_EXP_BITS) == FAD_EXP_BITS;
+}
+FAD_INLINE int
+fad_isnan_bits(const double v) {
+  return (fad_as_u64(v) & ~FAD_SIGN_BIT) > FAD_EXP_BITS;
+}
+/* bit 63 set iff v is NaN (only adds and ands: vectorizable also on SSE2) */
+FAD_INLINE uint64_t
+fad_nan_bit63(const double v) {
+  return (fad_as_u64(v) & ~FAD_SIGN_BIT) + UINT64_C(0x000FFFFFFFFFFFFF);
+}
+/* +-0 with the sign of v, from the bits */
+FAD_INLINE double
+fad_signed_zero(const double v) {
+  return fad_as_f64(fad_as_u64(v) & FAD_SIGN_BIT);
+}
+
+/* FAD_BIT_TESTS: 1 where the compiler may assume no inf/NaN (-ffinite-math-only, also in
+ * -ffast-math: GCC and clang define __FINITE_MATH_ONLY__ to 1) and then folds the floating
+ * point comparisons that detect them: the hot paths (classification, E, fixed_y order
+ * check) test the bits instead. 0 with GCC/clang without that flag: the original
+ * comparisons, which cost less (the bit tests cost 3-10% in the wings with the normal
+ * flags). Other compilers: 1. The rare paths (non-finite inputs) always use the bits. */
+#ifndef FAD_BIT_TESTS
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__FINITE_MATH_ONLY__)
+#if __FINITE_MATH_ONLY__
+#define FAD_BIT_TESTS 1
+#else
+#define FAD_BIT_TESTS 0
+#endif
+#else
+#define FAD_BIT_TESTS 1
+#endif
+#endif
+
+/* FAD_ZERO_SIGN_ONE: 1 = the single-value call sets Im w(+-0 + iy) = +-0 (|z| < 1) from the
+ * bits, for -fno-signed-zeros. It costs ~10% of the single-value call in the disk, so it is
+ * on only where fast-math is known (__FAST_MATH__, or GCC's __ASSOCIATIVE_MATH__, which
+ * implies -fno-signed-zeros) and with other compilers. Not detected: -fno-signed-zeros
+ * alone, and clang -funsafe-math-optimizations or -ffast-math -fno-finite-math-only (no
+ * macro). The arrays (p_mac) always set it: there it costs nothing measurable. */
+#ifndef FAD_ZERO_SIGN_ONE
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__FAST_MATH__) && !defined(__ASSOCIATIVE_MATH__)
+#define FAD_ZERO_SIGN_ONE 0
+#else
+#define FAD_ZERO_SIGN_ONE 1
+#endif
+#endif
+
+/* value barrier fad_keep(v, zm): v unchanged, but the compiler may not reassociate or
+ * simplify the expression of v together with the expressions that use the result. Kinds:
+ *   - FENCE: clang (also icx) without __FAST_MATH__: __arithmetic_fence, no instruction
+ *     (clang emits nothing when it does not reassociate). Where it reassociates, clang 18
+ *     does not vectorize a loop that contains the fence (trapezoidal region 13 -> 63 ns
+ *     per value with -ffast-math, AVX-512), so with __FAST_MATH__ (-ffast-math, -Ofast,
+ *     -ffp-model=fast) clang gets XOR. clang also reassociates without that macro
+ *     (-funsafe-math-optimizations, -ffast-math -fno-finite-math-only, -fassociative-math
+ *     -fno-signed-zeros -fno-trapping-math): there the fence keeps the results right but
+ *     the loops scalar; -DFAD_VALUE_BARRIER=1 gives XOR;
+ *   - XOR: the bits of v XOR an opaque zero zm, which the compiler cannot know is 0 (empty
+ *     asm statement on GCC-compatible compilers, a volatile read with FAD_NO_EXTENSIONS or
+ *     elsewhere). One integer instruction per barrier, three in scalar code (measured
+ *     with -ffast-math: +8-18% in the trapezoidal region of the arrays, +15-22% for the
+ *     single values with GCC); zm is read once per call, outside the loops
+ *     (fad_opaque_zero), and passed down to the inlined helpers;
+ *   - NONE: GCC >= 12 without reassociation. GCC 12 and later define __ASSOCIATIVE_MATH__
+ *     exactly when they reassociate (-fassociative-math with -fno-signed-zeros
+ *     -fno-trapping-math, so also -ffast-math, -Ofast, -funsafe-math-optimizations; GCC 9-11
+ *     do not define it and get XOR); without it the barriers are not needed and the code
+ *     is the same as without them.
+ * GCC's __builtin_assoc_barrier is not used: in vectorized loops GCC 13 drops it (checked:
+ * exp, sincos and the trapezoidal kernel are wrong again with -ffast-math).
+ * FAD_VALUE_BARRIER=0 (no barriers: only for flags that do not reassociate) or 1 (XOR
+ * barriers) overrides the choice. */
+#if defined(FAD_VALUE_BARRIER)
+#if FAD_VALUE_BARRIER
+#define FAD_BARRIER_XOR 1
+#else
+#define FAD_BARRIER_NONE 1
+#endif
+#elif !defined(FAD_NO_EXTENSIONS) && defined(__clang__) && defined(__has_builtin)
+#if __has_builtin(__arithmetic_fence) && !defined(__FAST_MATH__)
+#define FAD_BARRIER_FENCE 1
+#else
+#define FAD_BARRIER_XOR 1
+#endif
+#elif defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCOMPILER) && \
+    __GNUC__ >= 12 && !defined(__ASSOCIATIVE_MATH__)
+#define FAD_BARRIER_NONE 1
+#else
+#define FAD_BARRIER_XOR 1
+#endif
+
+/* opaque zero: 0, but the compiler cannot know it (empty asm statement, or a volatile read
+ * without extensions); fad_opaque(v): v through it, for the few values that must never be
+ * folded, whatever the barrier kind (NaN from inf - inf with -ffinite-math-only; not in
+ * the kernels) */
+#if !defined(FAD_NO_EXTENSIONS) && (defined(__GNUC__) || defined(__clang__))
+FAD_INLINE uint64_t
+fad_opaque_zero_x(void) {
+  uint64_t z = 0;
+  __asm__("" : "+r"(z));
+  return z;
+}
+#else
+static const volatile uint64_t fad_volatile_zero = 0;
+FAD_INLINE uint64_t
+fad_opaque_zero_x(void) {
+  return fad_volatile_zero;
+}
+#endif
+FAD_INLINE double
+fad_opaque(const double v) {
+  return fad_as_f64(fad_as_u64(v) ^ fad_opaque_zero_x());
+}
+
+/* zm: read once per call, outside the loops; fad_keep(v, zm): the barrier */
+#if defined(FAD_BARRIER_XOR)
+FAD_INLINE uint64_t
+fad_opaque_zero(void) {
+  return fad_opaque_zero_x();
+}
+FAD_INLINE double
+fad_keep(const double v, const uint64_t zm) {
+  return fad_as_f64(fad_as_u64(v) ^ zm);
+}
+#else
+FAD_INLINE uint64_t
+fad_opaque_zero(void) {
+  return 0;
+}
+FAD_INLINE double
+fad_keep(const double v, const uint64_t zm) {
+  (void)zm;
+#if defined(FAD_BARRIER_FENCE)
+  return __arithmetic_fence(v);
+#else
+  return v;
+#endif
+}
+#endif
 
 #ifndef FAD_TRAP_N
 #define FAD_TRAP_N 13 /* trapezoidal rule with N + 1 nodes (11..14) */

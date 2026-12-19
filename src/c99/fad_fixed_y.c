@@ -50,7 +50,7 @@ fad_fixed_y_init(const double y, fad_fixed_y *f) {
   f->n_re2        = (L - yk) * (L - yk);
   f->c0           = (L - yk) * (L + yk);
   f->xm = f->xw = f->xE = f->eq = 0.0;
-  if (!(y >= 0.0 && y <= FAD_FY_HUGE)) { /* y < 0, NaN, huge or inf */
+  if (fad_isnan_bits(y) || !(y >= 0.0 && y <= FAD_FY_HUGE)) { /* y < 0, NaN, huge or inf */
     f->mode = 2;
     return;
   }
@@ -253,16 +253,25 @@ split_g(const fad_fixed_y *f, const int v, const double *x, const size_t n, doub
     return;
   }
   { /* always checked (one vectorizable pass): x not non decreasing, or with NaN, goes to
-     * the any-order path instead of giving wrong values */
+     * the any-order path instead of giving wrong values. With FAD_BIT_TESTS NaN also
+     * from the bits (bit 63 of fad_nan_bit63): the comparison alone misses it with
+     * -ffinite-math-only */
     size_t   j;
-    uint64_t unsorted = 0;
-    for (j = 1; j < n; j++) unsorted |= (uint64_t)!(x[j - 1] <= x[j]);
-    if (unsorted) { /* (the any-order path sends only sorted chunks back here: no loop) */
-      eval_g(f, v, x, n, wr, wi);
-      return;
+    uint64_t unsorted = 0, nan = 0;
+#if FAD_BIT_TESTS
+    nan = n ? fad_nan_bit63(x[0]) : 0;
+    for (j = 1; j < n; j++) {
+      unsorted |= (uint64_t)!(x[j - 1] <= x[j]);
+      nan |= fad_nan_bit63(x[j]);
     }
-    if (n == 1 && x[0] != x[0]) { /* a single NaN */
-      eval_general(f->y, v, x, n, wr, wi);
+#else
+    for (j = 1; j < n; j++) unsorted |= (uint64_t)!(x[j - 1] <= x[j]);
+    if (n == 1 && x[0] != x[0])
+      nan = ~(uint64_t)0; /* a single NaN */
+#endif
+    if (unsorted | (nan >> 63)) { /* (the any-order path sends only sorted chunks without
+                                   * NaN back here: no loop) */
+      eval_g(f, v, x, n, wr, wi);
       return;
     }
   }
@@ -329,14 +338,23 @@ static void
 eval_chunk(const fad_fixed_y *f, const int v, const double *x, const size_t m, double *wr, double *wi) {
   enum { B = FAD_FY_CHUNK + 8 };
   const double  xm = (f->mode == 0) ? -1.0 : f->xm, xw = f->xw, xE = (f->mode == 0) ? -1.0 : f->xE;
-  uint64_t      code[B] FAD_ALIGN64, used = 0, all = ~(uint64_t)0, unsorted = 0, nwing = 0, base = 0;
+  uint64_t      code[B] FAD_ALIGN64, used = 0, all = ~(uint64_t)0, unsorted = 0, nan, nwing = 0, base = 0;
   double        xs[B] FAD_ALIGN64, tr[B] FAD_ALIGN64, ti[B] FAD_ALIGN64;
   fad_selection sl[FAD_SEL_NCLASS];
   size_t        l;
   int           k;
 
+#if FAD_BIT_TESTS
+  nan = m ? fad_nan_bit63(x[0]) : 0;
+  for (l = 1; l < m; l++) {
+    unsorted |= (uint64_t)!(x[l - 1] <= x[l]);
+    nan |= fad_nan_bit63(x[l]);
+  }
+#else
   for (l = 1; l < m; l++) unsorted |= (uint64_t)!(x[l - 1] <= x[l]);
-  if (!unsorted) {
+  nan = (m == 1 && x[0] != x[0]) ? ~(uint64_t)0 : 0;
+#endif
+  if (!(unsorted | (nan >> 63))) {
     if (m > 0 && x[0] > -FAD_FY_HUGE && x[m - 1] < FAD_FY_HUGE)
       split_sorted_g(f, v, x, m, wr, wi);
     else
@@ -344,8 +362,12 @@ eval_chunk(const fad_fixed_y *f, const int v, const double *x, const size_t m, d
     return;
   }
   for (l = 0; l < m; l++) {
-    const double   ax   = fabs(x[l]);
-    const uint64_t gen  = FAD_FY_MASK(!(ax < FAD_FY_HUGE));
+    const double ax = fabs(x[l]);
+#if FAD_BIT_TESTS
+    const uint64_t gen = FAD_FY_MASK(!(ax < FAD_FY_HUGE)) | ((uint64_t)0 - (fad_nan_bit63(x[l]) >> 63));
+#else
+    const uint64_t gen = FAD_FY_MASK(!(ax < FAD_FY_HUGE));
+#endif
     const uint64_t mac  = FAD_FY_MASK(ax < xm);
     const uint64_t mid  = FAD_FY_MASK(ax < xw) & ~mac;
     const uint64_t wing = ~mid & ~mac & ~gen;

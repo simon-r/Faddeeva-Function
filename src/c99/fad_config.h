@@ -34,8 +34,18 @@
  *   FAD_TRAP_DIVGROUP=1|4 : nodes of the trapezoidal rule per shared division (default
  *               4, or 1 on x86 without AVX-512); see fad_internal.h for the other
  *               region parameters (FAD_TRAP_N, FAD_TRAP_YMAX, FAD_MAC_N)
- *   FAD_NO_FLAG_CHECK : no compile-time error when floating point reassociation is enabled
- *               (-ffast-math, ...; the results are then wrong, see fad_internal.h)
+ *   FAD_NO_FLAG_CHECK : accepted for compatibility, no effect: the sources no longer refuse
+ *               -ffast-math and the other value-unsafe flags (see fad_internal.h)
+ *   FAD_VALUE_BARRIER=0|1 : overrides the automatic choice of the value barriers that keep
+ *               the results right under floating point reassociation (fad_internal.h):
+ *               1 = XOR barriers (any compiler, any flags), 0 = none (only for flags that
+ *               do not reassociate)
+ *   FAD_BIT_TESTS=0|1 : overrides the automatic choice of the inf/NaN tests on the hot
+ *               paths (fad_internal.h): 1 = on the bits (needed with -ffinite-math-only),
+ *               0 = floating point comparisons (only for flags that keep NaN)
+ *   FAD_ZERO_SIGN_ONE=0|1 : overrides the automatic choice (fad_internal.h): 1 = the
+ *               single-value calls set the sign of Im w(+-0 + iy) for |z| < 1 also with
+ *               -fno-signed-zeros (on by default only with -ffast-math and similar)
  * Pass them with -D when compiling the .c files.
  *
  * The sources are C99 and also valid C++ (C++11 .. C++17 and later, compiled as C++ with

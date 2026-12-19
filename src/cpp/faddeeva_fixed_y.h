@@ -74,15 +74,15 @@ namespace faddeeva_fixed_y {
 
   template <>
   struct weideman_coefficients<32> {
-    static constexpr unsigned int order = 32;
-    static constexpr double       L     = FAD_W32_L;
+    static constexpr unsigned int order    = 32;
+    static constexpr double       L        = FAD_W32_L;
     static constexpr const double (&A)[32] = fad_w32_A;
   };
 
   template <>
   struct weideman_coefficients<44> {
-    static constexpr unsigned int order = 44;
-    static constexpr double       L     = FAD_W44_L;
+    static constexpr unsigned int order    = 44;
+    static constexpr double       L        = FAD_W44_L;
     static constexpr const double (&A)[44] = fad_w44_A;
   };
 
