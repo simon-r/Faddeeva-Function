@@ -34,6 +34,8 @@
  *   FAD_TRAP_DIVGROUP=1|4 : nodes of the trapezoidal rule per shared division (default
  *               4, or 1 on x86 without AVX-512); see fad_internal.h for the other
  *               region parameters (FAD_TRAP_N, FAD_TRAP_YMAX, FAD_MAC_N)
+ *   FAD_NO_FLAG_CHECK : no compile-time error when floating point reassociation is enabled
+ *               (-ffast-math, ...; the results are then wrong, see fad_internal.h)
  * Pass them with -D when compiling the .c files.
  *
  * The sources are C99 and also valid C++ (C++11 .. C++17 and later, compiled as C++ with

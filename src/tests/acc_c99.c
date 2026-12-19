@@ -34,6 +34,7 @@
 #include <fenv.h>
 #include <float.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,16 @@ typedef struct {
 
 static int failures = 0;
 
+/* inf or NaN, read from the bits: with -ffinite-math-only the compiler may reduce isfinite()
+ * to 1, and a NaN result would pass, because every comparison with it is false. A pointer,
+ * because clang then assumes that a double passed by value is neither inf nor NaN. */
+static int
+nonfinite(const double *v) {
+  uint64_t u;
+  memcpy(&u, v, sizeof u);
+  return ((u >> 52) & 0x7ff) == 0x7ff;
+}
+
 static void
 report_t(const char *fn, const char *label, const point *p, const double *wr, const double *wi, const size_t n,
          const tolerance *t) {
@@ -81,7 +92,7 @@ report_t(const char *fn, const char *label, const point *p, const double *wr, co
   for (k = 0; k < n; k++) {
     const double R = p[k].r, Q = p[k].i, x = p[k].x, y = p[k].y; /* (I: macro of complex.h) */
     double       a, e;
-    if (!isfinite(wr[k]) || !isfinite(wi[k])) {
+    if (nonfinite(&wr[k]) || nonfinite(&wi[k])) {
       if (++bad <= 3) fprintf(stderr, "  non-finite at %.17g %+.17gi\n", x, y);
       continue;
     }

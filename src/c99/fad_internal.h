@@ -22,6 +22,27 @@
 #ifndef FADDEEVA_C99_INTERNAL_H
 #define FADDEEVA_C99_INTERNAL_H
 
+/* Floating point reassociation is refused: the kernels rely on IEEE rounding in the order
+ * written, and with -fassociative-math the results are wrong (relative errors of order 1
+ * and more). Two constructions break:
+ *   - the shifter (t + 1.5*2^52) - 1.5*2^52, which rounds t to an integer (exp, sincos and
+ *     trapezoidal kernels): the compiler simplifies it to t;
+ *   - the exact low parts (Dekker products, two_sum): the compiler simplifies them to 0.
+ * The other parts of -ffast-math are allowed (-ffast-math -fno-associative-math, see the
+ * README for what they cost).
+ * GCC defines __ASSOCIATIVE_MATH__ exactly when it reassociates; __FAST_MATH__ stays defined
+ * with -ffast-math -fno-associative-math, so it is not used for GCC. Clang has no macro for
+ * reassociation and defines __FAST_MATH__ only for the complete -ffast-math: other flags
+ * that reassociate are not detected (list in the README; `make test` finds them).
+ * The check is here and not in fad_config.h because cpp/faddeeva_fixed_y.h includes that
+ * file: code that only calls the functions may be compiled with any flag.
+ * -DFAD_NO_FLAG_CHECK removes the check, for compilers where the detection is wrong. */
+#if !defined(FAD_NO_FLAG_CHECK)
+#if defined(__ASSOCIATIVE_MATH__) || (defined(__clang__) && defined(__FAST_MATH__)) || defined(_M_FP_FAST)
+#error "fad_*.c: floating point reassociation (-ffast-math, -Ofast, -funsafe-math-optimizations, -fassociative-math, MSVC /fp:fast) gives wrong results; -ffast-math -fno-associative-math is allowed (see README)"
+#endif
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 

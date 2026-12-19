@@ -22,9 +22,14 @@
  * exist (as the MIT Faddeeva package), signed zeros, overflow and underflow; the finite
  * ones from mpmath at 400 digits (tools/mkref_sets.py method), rounded to double.
  * Every input goes through fad_any_z_one, fad_any_z_eval, the fixed-y functions, the
- * Re-only functions (_re_one, _re_eval) and the fast variants (_fast). */
+ * Re-only functions (_re_one, _re_eval) and the fast variants (_fast).
+ * Compiled with -ffinite-math-only (part of -ffast-math) the compiler may assume that inf and
+ * NaN do not exist, here and in the library: the cases with an inf or NaN input or result are
+ * skipped, and so are the subnormal results (linking with -ffast-math can enable
+ * flush-to-zero / denormals-are-zero). The number of skipped cases is printed. */
 #include <float.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,6 +41,29 @@ typedef struct {
 } sval;
 
 static int failures = 0;
+
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ == 1
+#define FINITE_ONLY 1
+#else
+#define FINITE_ONLY 0
+#endif
+
+/* classification on the bits: isinf, isnan and comparisons with subnormals are not reliable
+ * with the flags for which it is needed. The argument is a pointer because with finite math
+ * clang assumes that a double passed by value is neither inf nor NaN, and removes the test. */
+static int
+bits_nonfinite(const double *v) {
+  uint64_t u;
+  memcpy(&u, v, sizeof u);
+  return ((u >> 52) & 0x7ff) == 0x7ff;
+}
+
+static int
+bits_subnormal(const double *v) {
+  uint64_t u;
+  memcpy(&u, v, sizeof u);
+  return ((u >> 52) & 0x7ff) == 0 && (u << 12) != 0;
+}
 
 /* exact for NaN, infinities and zeros (sign included), else relative 1e-14 with an
  * absolute floor of a few subnormal ulps */
@@ -58,7 +86,13 @@ check(const char *fn, const sval *v, const double wr, const double wi) {
 
 int
 main(void) {
-  const double inf = HUGE_VAL, qnan = HUGE_VAL - HUGE_VAL, dmax = DBL_MAX;
+  /* inf and NaN from their bits: with finite math their arithmetic (-inf, inf - inf) is undefined */
+  const uint64_t b_inf = 0x7ff0000000000000u, b_ninf = 0xfff0000000000000u, b_nan = 0x7ff8000000000000u;
+  const double   dmax = DBL_MAX;
+  double         inf, ninf, qnan;
+  memcpy(&inf, &b_inf, sizeof inf);
+  memcpy(&ninf, &b_ninf, sizeof ninf);
+  memcpy(&qnan, &b_nan, sizeof qnan);
   const sval   v[] = {
       /* zeros: w(0) = 1, Im w odd in x */
       {0.0, 0.0, 1.0, 0.0},
@@ -67,19 +101,19 @@ main(void) {
       {-0.0, -0.0, 1.0, -0.0},
       /* infinities: w -> 0 in the closed upper half plane and for x -> +-inf at finite y */
       {inf, 0.0, 0.0, 0.0},
-      {-inf, 0.0, 0.0, -0.0},
+      {ninf, 0.0, 0.0, -0.0},
       {0.0, inf, 0.0, 0.0},
       {inf, inf, 0.0, 0.0},
-      {-inf, inf, 0.0, -0.0},
+      {ninf, inf, 0.0, -0.0},
       {1.0, inf, 0.0, 0.0},
       {inf, 1.0, 0.0, 0.0},
       {inf, -1.0, 0.0, 0.0},
-      {-inf, -1.0, 0.0, -0.0},
+      {ninf, -1.0, 0.0, -0.0},
       /* z -> -i inf: w(-iy) = erfcx(-y) -> +inf; elsewhere below the axis no limit */
-      {0.0, -inf, inf, 0.0},
-      {1.0, -inf, qnan, qnan},
-      {inf, -inf, qnan, qnan},
-      {-inf, -inf, qnan, qnan},
+      {0.0, ninf, inf, 0.0},
+      {1.0, ninf, qnan, qnan},
+      {inf, ninf, qnan, qnan},
+      {ninf, ninf, qnan, qnan},
       /* NaN in, NaN out (Im w(iy) = 0 also for y = NaN, as MIT) */
       {qnan, 0.0, qnan, qnan},
       {0.0, qnan, qnan, 0.0},
@@ -117,10 +151,20 @@ main(void) {
       {0.0, -27.5, inf, 0.0},
   };
   const size_t n = sizeof v / sizeof v[0];
-  size_t       k;
+  size_t       k, skip_nonfinite = 0, skip_subnormal = 0;
   for (k = 0; k < n; k++) {
     double wr, wi;
     fad_fixed_y fy;
+    if (FINITE_ONLY) {
+      if (bits_nonfinite(&v[k].x) || bits_nonfinite(&v[k].y) || bits_nonfinite(&v[k].r) || bits_nonfinite(&v[k].i)) {
+        skip_nonfinite++;
+        continue;
+      }
+      if (bits_subnormal(&v[k].r) || bits_subnormal(&v[k].i)) {
+        skip_subnormal++;
+        continue;
+      }
+    }
     fad_any_z_one(v[k].x, v[k].y, &wr, &wi);
     check("fad_any_z_one", &v[k], wr, wi);
     fad_any_z_eval(&v[k].x, &v[k].y, 1, &wr, &wi);
@@ -151,15 +195,16 @@ main(void) {
   /* whole sorted lines with infinite ends, y = 0 and y = 1e-300 (wings, Stokes term) */
   {
     const double ys[] = {0.0, 1e-300, 0.5, 2.0};
-    double       x[] = {-inf, -1e300, -30.0, -8.0, -1.0, -0.0, 0.0, 1e-300, 1.0, 8.0, 30.0, 1e300, inf};
-    const size_t m   = sizeof x / sizeof x[0];
+    double       xinf[] = {ninf, -1e300, -30.0, -8.0, -1.0, -0.0, 0.0, 1e-300, 1.0, 8.0, 30.0, 1e300, inf};
+    const double *const x = xinf + FINITE_ONLY; /* finite math: without the infinite ends */
+    const size_t m = sizeof xinf / sizeof xinf[0] - 2 * FINITE_ONLY;
     size_t       j, l;
     for (j = 0; j < sizeof ys / sizeof ys[0]; j++) {
-      double      r1[sizeof x / sizeof x[0]], i1[sizeof x / sizeof x[0]], r2[sizeof x / sizeof x[0]],
-                  i2[sizeof x / sizeof x[0]];
+      double      r1[sizeof xinf / sizeof xinf[0]], i1[sizeof xinf / sizeof xinf[0]], r2[sizeof xinf / sizeof xinf[0]],
+                  i2[sizeof xinf / sizeof xinf[0]];
       fad_fixed_y fy;
-      double      r3[sizeof x / sizeof x[0]], i3[sizeof x / sizeof x[0]], r4[sizeof x / sizeof x[0]],
-                  i4[sizeof x / sizeof x[0]];
+      double      r3[sizeof xinf / sizeof xinf[0]], i3[sizeof xinf / sizeof xinf[0]], r4[sizeof xinf / sizeof xinf[0]],
+                  i4[sizeof xinf / sizeof xinf[0]];
       fad_fixed_y_init(ys[j], &fy);
       fad_fixed_y_eval_split(&fy, x, m, r1, i1);
       fad_fixed_y_eval(&fy, x, m, r2, i2);
@@ -180,7 +225,12 @@ main(void) {
       }
     }
   }
-  printf("special values: %zu inputs x 12 functions + 4 lines with infinite ends: %s (%d failure%s)\n", n,
-         failures ? "FAILED" : "ok", failures, failures == 1 ? "" : "s");
+  if (FINITE_ONLY)
+    printf("special values: compiled with finite-math-only: skipped %zu of %zu inputs (%zu with inf or NaN, %zu with a "
+           "subnormal result) and the infinite ends of the lines\n",
+           skip_nonfinite + skip_subnormal, n, skip_nonfinite, skip_subnormal);
+  printf("special values: %zu inputs x 12 functions + 4 lines with %s ends: %s (%d failure%s)\n",
+         n - skip_nonfinite - skip_subnormal, FINITE_ONLY ? "finite" : "infinite", failures ? "FAILED" : "ok", failures,
+         failures == 1 ? "" : "s");
   return failures;
 }

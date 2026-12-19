@@ -1,7 +1,24 @@
 # Faddeeva w(z)
-## fixed-y and any-z kernels (C99 and C++)
+
+
+
 
 ![Faddeeva function w(z) on the complex plane: domain colouring, log10|w|, Re w, Im w and Voigt profiles](src/docs/faddeeva_colormap.png)
+
+## fixed-y and any-z kernels (C99 and C++)
+
+**Contents**
+
+- [C99 accuracy on one reference set](#c99-accuracy-on-one-reference-set-per-component-in-units-of-κu-and-floating-point-flags)
+- [Usage](#usage)
+- [Compilation flags and fast-math](#compilation-flags-and-fast-math)
+- [C99 method](#c99-method)
+- [Measured results](#measured-results)
+  - [`bench_rand N [points_per_line] [seed]`](#bench_rand-n-point_per_line-seed)
+- [Python (`python/fastwofz`)](#python-pythonfastwofz)
+- [Portability (x86, ARM, pure C++17)](#portability-x86-arm-pure-c17)
+- [Known limitations](#known-limitations)
+- [Files](#files)
 
 Output of `python/demo_colormap.py`. The timings in the figure title were measured on a Core i7-9750H (AVX2), not on the Xeon used for the other measurements in this file.
 
@@ -30,10 +47,15 @@ The `_re_` functions give the same $\Re w$ as the full functions, bit for bit (c
 cd src
 make             # build the library and all the programs in build/, without running them
                  # (downloads the MIT sources: needs curl and a network connection)
+make test        # run all the checks (accuracy on the 16 reference sets, special values, C++ interface,
+                 # C99 sources as C++17, fast-math check); no MIT sources needed, works with -j
+make compare     # comparison with MIT on data/ref_mpmath.txt
 make clean       # remove build/
 ```
 
-Run the programs by hand, from `src/`:
+`make test` runs `check_guard`, `cxx_check`, `special`, `test_cpp` and `acc`, which are also separate targets; `make -k test` goes on after a failure.
+
+The programs can also be run by hand, from `src/`:
 
 ```
 build/example_c99                    # pure C99 usage example
@@ -64,7 +86,7 @@ make CXX=aarch64-linux-gnu-g++ CC=aarch64-linux-gnu-gcc ARCH=-march=armv9-a+sve2
 qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu max,sve-default-vector-length=64 build-sve2/special_c99
 ```
 
-In the rest of this file, `make test`, `make compare` and the other `make <program>` commands refer to the targets of the previous Makefile, which was used for the measurements. Now the programs are run as shown above.
+In the rest of this file, `make bench_c99`, `make bench_rand`, `make fresh`, `make example`, `make demo` and `make python` refer to the targets of the previous Makefile, which was used for the measurements. Now those programs are run by hand, as shown above.
 
 - **MIT sources:** `Faddeeva.cc` and `Faddeeva.hh` (version of 12 May 2015, MIT license) are downloaded from `http://ab-initio.mit.edu` into `build/mit/`, so every build after `make clean` fetches them again. The Makefile checks their SHA-256 before compiling them and stops if it differs. Only `compare` and `bench_rand` need them: without a network connection, `make -k` builds everything else.
 - **C99:** compiled with `-std=c99 -pedantic`. In ISO mode GCC does not contract `a*b+c` into FMA; the kernels call `fma()` explicitly (macro `FAD_FMA`), but the one-value calls benefit from contraction, so the Makefile uses `-ffp-contract=fast`.
@@ -74,8 +96,55 @@ In the rest of this file, `make test`, `make compare` and the other `make <progr
   - `FAD_CAP_HUGE=0|1` (default 0), array functions only: with 1, inputs with $\lvert z\rvert\gtrsim10^{154}$ do not raise a spurious `FE_OVERFLOW` flag, at a cost of 3–9% (timing notes); with 0 the flag may appear for those inputs. The results are identical. The one-value functions never raise that flag, because the check has no measurable cost there;
   - `FAD_SEL_IDX8=0|1`: selection index lists written 8 at a time (default where a byte→32-bit widening instruction exists: SSE4.1, AVX, NEON, SVE) or one at a time (default on x86 without SSE4.1);
   - `FAD_SEL_INTRINSICS`: selection with AVX-512 (compress/expand) or AVX2 (permutations) intrinsics, x86 only, opt-in: here it was slower than the portable code (see "C99 method");
-  - `FAD_USE_FMA=0|1`, `FAD_NO_EXTENSIONS`. On a CPU with FMA, `FAD_USE_FMA=0` must be used with `-ffp-contract=off`: otherwise the compiler contracts the Dekker products and the "exact" products are no longer exact (the old C++ header, without FMA and with contraction enabled, reached 2e-13).
+  - `FAD_USE_FMA=0|1`, `FAD_NO_EXTENSIONS`. On a CPU with FMA, `FAD_USE_FMA=0` must be used with `-ffp-contract=off`: otherwise the compiler contracts the Dekker products and the "exact" products are no longer exact (the old C++ header, without FMA and with contraction enabled, reached 2e-13);
+  - `FAD_NO_FLAG_CHECK`: removes the compile-time error on floating point reassociation (see the next section).
 - **Recommended flags:** `-O3 -march=<cpu> -ffp-contract=fast`; on x86 with AVX-512 also `-mprefer-vector-width=512` (the Makefile default).
+
+## Compilation flags and fast-math
+
+The choice of the flags is left to the user, with one exception: the C99 sources do not compile with floating point reassociation, because the results would be wrong.
+
+| flags for `fad_*.c` | status |
+|---|---|
+| `-O3 -march=<cpu> -ffp-contract=fast` | recommended |
+| `-ffast-math -fno-associative-math` | allowed: same values for finite inputs, no measurable gain, some guarantees lost |
+| `-ffast-math`, `-Ofast`, `-funsafe-math-optimizations`, any flag that enables reassociation | **wrong results**; compile-time error where the compiler allows detecting it |
+
+**Allowed: `-ffast-math -fno-associative-math`.** `make test` passes with the normal thresholds (GCC 13, GCC 16, clang 23). Compared with the normal build (GCC 13, AVX-512, 908537 points with $\Im z\gt0$ and $\lvert z\rvert$ from $10^{-3}$ to $10^{300}$), the array functions give the same values bit for bit, except for the subnormal results described below; the one-value call differs at 27 points, by at most 2.2 u. There is no measurable speedup on arrays, and at most 5–10% on the one-value call. What is lost:
+
+- **Inf and NaN** (`-ffinite-math-only`): inf or NaN inputs, and results that overflow (only for $\Im z\lt-26.6$), are not guaranteed. For example $w(0-i\infty)$ gave NaN instead of $+\infty$. `make special` skips these cases and the subnormal results, and prints how many.
+- **Subnormal numbers** (FTZ/DAZ): *linking* the executable with `-ffast-math` sets flush-to-zero and denormals-are-zero for the **whole program** on x86, even if `fad_*.c` were compiled without it (checked with GCC and clang). Subnormal inputs and results become 0. For $\Im z\ge0$ this affects only $\lvert z\rvert\gtrsim10^{291}$, where $\lvert w\rvert\approx1/(\sqrt\pi\lvert z\rvert)$, and $\Re w$ where it is itself subnormal.
+
+With $\Im z\gt0$ and finite inputs, the subnormal numbers are the only practical difference.
+
+**Blocked: reassociation** (`-fassociative-math`, included in `-ffast-math`, `-Ofast` and `-funsafe-math-optimizations`). The kernels round to an integer with $(t+1.5\cdot2^{52})-1.5\cdot2^{52}$ and keep the exact low parts of sums and products (Dekker, two_sum). When the compiler may reorder the operations, it simplifies the first to $t$ and the second to 0. Errors measured without the check (GCC 13, 361500 points, $\lvert z\rvert$ from $10^{-3}$ to $10^3$):
+
+| region | relative error with reassociation |
+|---|---|
+| $\lvert z\rvert\lt1$, or $\Im z\ge1$ with $\lvert z\rvert\lt8$ | none |
+| $\Im z\ge0$, $1\le\lvert z\rvert\lt8$, $\Im z\lt1$ | above $10^{-2}$ for $\lvert z\rvert\lesssim2.5$ and $\Im z\lesssim0.44$, above $10^{-6}$ up to $\lvert z\rvert\approx4$; maximum 13.9 on these points ($\Re w$ only functions: 17.6), 28 on the reference sets with GCC 16 and clang 23 |
+| $\Im z\ge0$, $\lvert z\rvert\ge8$ | $\lvert w\rvert$ correct; $\Re w$ wrong by up to 35% on the real axis for $8.4\le\lvert x\rvert\le26.6$ |
+| $\Im z\lt0$, $\lvert z\rvert\ge1$ | above $10^{-2}$ at 98% of the points for $\lvert z\rvert$ in 1–2, 76% in 2–4, about 50% in 4–30, 15% in 30–100, 1% in 100–1000 |
+
+**The check** is in `c99/fad_internal.h`, which only the two `.c` files include: code that calls the functions, in C or through the C++ headers in `cpp/`, can be compiled with any flag. `cpp/` has no computations of its own, so its results depend only on how `fad_*.c` were compiled. `-DFAD_NO_FLAG_CHECK` removes the check, for compilers where the detection is wrong; it does not make reassociation safe.
+
+**Not detected by the check.** Clang has no macro for reassociation, and defines `__FAST_MATH__` only for the complete `-ffast-math`. With these flags clang 23 reassociates, the sources compile and the results are wrong:
+
+- `-funsafe-math-optimizations`;
+- `-ffp-model=fast`;
+- `-ffast-math` followed by `-fno-finite-math-only` or by `-fmath-errno`;
+- `-fassociative-math -fno-signed-zeros -fno-trapping-math` (`-fassociative-math` alone has no effect, in GCC and in clang).
+
+In all these cases `make test` fails, so run it with the flags you intend to use. Not tried: `icx`, whose default floating point model is "fast", and MSVC `/fp:fast` (the check uses its macro `_M_FP_FAST`).
+
+**Projects that use fast-math elsewhere.** Compile `fad_any_z.c` and `fad_fixed_y.c` as separate translation units with their own flags, for example in CMake:
+
+```cmake
+set_source_files_properties(c99/fad_any_z.c c99/fad_fixed_y.c
+                            PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
+```
+
+With LTO the flags of different files can mix: run the tests on the final build. FTZ/DAZ depends on the flags of the link step, not on those used to compile these files.
 
 ## C99 method
 
