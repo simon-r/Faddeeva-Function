@@ -13,6 +13,8 @@
 - [Usage](#usage)
 - [MIT-compatible C++ signatures](README_MIT_Faddeeva.md)
 - [Compilation flags and fast-math](#compilation-flags-and-fast-math)
+- [Speed and vectorization](#speed-and-vectorization)
+- [Self-test in your program](#self-test-in-your-program)
 - [C99 method](#c99-method)
 - [Measured results](#measured-results)
   - [`bench_rand N [points_per_line] [seed]`](#bench_rand-n-point_per_line-seed)
@@ -48,13 +50,14 @@ The `_re_` functions give the same $\Re w$ as the full functions, bit for bit (c
 cd src
 make             # build the library and all the programs in build/, without running them
                  # (downloads the MIT sources: needs curl and a network connection)
-make test        # run all the checks (accuracy on the 16 reference sets, special values, C++ interface,
-                 # C99 sources as C++17, fast-math check); no MIT sources needed, works with -j
+make test        # run all the checks (accuracy on the 16 reference sets, relative error for Im z < 0,
+                 # special values, C++ interface, C99 sources as C++17, self-test, the same with
+                 # -ffast-math); no MIT sources needed, works with -j
 make compare     # comparison with MIT on data/ref_mpmath.txt
 make clean       # remove build/
 ```
 
-`make test` runs `check_guard`, `cxx_check`, `special`, `test_cpp` and `acc`, which are also separate targets; `make -k test` goes on after a failure.
+`make test` runs `cxx_check`, `selftest`, `special`, `lower`, `test_cpp`, `acc` and `check_fastmath`, which are also separate targets, and prints a warning if the array functions are not vectorized (`make check_speed` is the same check with an error); `make -k test` goes on after a failure.
 
 The programs can also be run by hand, from `src/`:
 
@@ -63,6 +66,12 @@ build/example_c99                    # pure C99 usage example
 build/example_cpp                    # usage example of the C++ interface (tests/example_cpp.cpp)
 build/test data/ref_mpmath.txt       # accuracy against mpmath (C++ and C99)
 build/special_c99                    # special values (Inf, NaN, signed zeros, overflow, underflow)
+build/selftest_c99                   # fad_selftest(), with the flags of the library
+build/speed_c99                      # are the array functions vectorized?
+
+# Im z < 0 with |x| ~ |y| up to DBL_MAX and near overflow: relative error, signs, infinities
+zcat data/lower_half_plane.txt.gz > build/lower_half_plane.txt
+build/lower_c99 build/lower_half_plane.txt
 
 # C99 accuracy on one reference set, per component in units of κu, and floating point flags
 zcat data/ref_core.txt.gz > build/ref_core.txt
@@ -89,33 +98,44 @@ qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu max,sve-default-vector-length=64 bui
 
 ## Compilation flags and fast-math
 
-The choice of the flags is left to the user. The C99 sources now use value barriers, bit-level inf/NaN tests and signed-zero handling to remain correct under floating point reassociation and value-unsafe compiler flags.
-
-| flags for `fad_*.c` | status |
+| flags for `c99/*.c` | status |
 |---|---|
-| `-O3 -march=<cpu> -ffp-contract=fast` | recommended |
-| `-ffast-math -fno-associative-math` | allowed: same values for finite inputs, no measurable gain, some guarantees lost |
-| `-ffast-math`, `-Ofast`, `-funsafe-math-optimizations`, any flag that enables reassociation | supported by the 2026-12-19 value-barrier implementation; finite-math, FTZ/DAZ and signed-zero behavior remain governed by the compiler flags |
+| `-O2` or `-O3`, `-march=<cpu> -ffp-contract=fast` | recommended; `-O2` and `-O3` give the same results and the same speed |
+| the same with `-ffast-math`, `-Ofast`, `-funsafe-math-optimizations` | supported: same results, bit for bit with GCC; no faster |
+| Intel icx | `-O2` or `-O3`, as above |
+| rounding mode other than round-to-nearest | not supported: the results are wrong |
+| x87 extended precision (`-mfpmath=387`, 32-bit x86 without SSE2) | not supported: warning from GCC at compile time |
 
-**Allowed: `-ffast-math -fno-associative-math`.** `make test` passes with the normal thresholds (GCC 13, GCC 16, clang 23). Compared with the normal build (GCC 13, AVX-512, 908537 points with $\Im z\gt0$ and $\lvert z\rvert$ from $10^{-3}$ to $10^{300}$), the array functions give the same values bit for bit, except for the subnormal results described below; the one-value call differs at 27 points, by at most 2.2 u. There is no measurable speedup on arrays, and at most 5–10% on the one-value call. What is lost:
+`make test` passes with GCC 13.3, 14.4, 15.3 and 16.2, Clang 18.1 and 23.1 and icx 2026.3 on x86-64 (AVX-512, AVX2, SSE2 without FMA), with and without `-ffast-math`, and the main tests with GCC 13 for aarch64 (NEON, SVE2) under qemu. With `-DFAD_USE_FMA=0` on a machine with FMA also pass `-ffp-contract=off`.
 
-- **Inf and NaN** (`-ffinite-math-only`): inf or NaN inputs, and results that overflow (only for $\Im z\lt-26.6$), are not guaranteed. For example $w(0-i\infty)$ gave NaN instead of $+\infty$. `make special` skips these cases and the subnormal results, and prints how many.
-- **Subnormal numbers** (FTZ/DAZ): *linking* the executable with `-ffast-math` sets flush-to-zero and denormals-are-zero for the **whole program** on x86, even if `fad_*.c` were compiled without it (checked with GCC and clang). Subnormal inputs and results become 0. For $\Im z\ge0$ this affects only $\lvert z\rvert\gtrsim10^{291}$, where $\lvert w\rvert\approx1/(\sqrt\pi\lvert z\rvert)$, and $\Re w$ where it is itself subnormal.
+The choice of the flags is left to the user. The kernels contain operations that a compiler under `-ffast-math` would simplify away (rounding by adding $1.5\cdot2^{52}$, exact products, two_sum, tests for NaN). They are protected in three independent ways:
 
-With $\Im z\gt0$ and finite inputs, the subnormal numbers are the only practical difference.
+1. `c99/fad_compiler.h`, the first header of every `.c` file, asks the compiler for IEEE arithmetic **in these files only**, whatever the flags of the project (`#pragma GCC optimize`, `#pragma float_control`, `#pragma clang fp`). The GCC manual advises against the `optimize` pragma in production code, and with GCC 13 it does not restore the comparisons with NaN, so it is not the only protection.
+2. Value barriers (an XOR with a zero that the compiler cannot know) and tests on the bits, in `c99/fad_internal.h`, active in every build that declares fast-math. They are enough by themselves for the accuracy (checked with `-DFAD_NO_PRAGMAS`); without the pragmas only the bit-for-bit identity between the $\Re w$-only and the full functions is lost. They cost about 15% on arrays in the trapezoidal region, 10% where the arrays add $e^{-z^2}$ for $\Im z\lt0$ (4–5% on average over $[-10,10]^2$), and 6–10% on the one-value call in the trapezoidal region (GCC 13 and 16); `-DFAD_VALUE_BARRIER=0` removes them, and then the protection is the pragmas and the bit tests.
+3. `fad_selftest()` checks the results in the final program (see below).
 
-**Reassociation and value-unsafe flags.** The kernels use `fad_keep(v, zm)` barriers in `c99/fad_internal.h` to preserve operations that must not be reassociated: integer shifters, exact low parts from Dekker/two_sum products, Cody-Waite reductions and the low parts of exponential and trapezoidal calculations. The barrier is GCC-compatible for reassociation, Clang `__arithmetic_fence` where appropriate, or an XOR barrier with an opaque zero where neither a compiler fence nor a reassociation macro is sufficient. Inf/NaN and signed-zero handling also has bit-level fallbacks for flags such as `-ffinite-math-only` and `-fno-signed-zeros`.
+What remains with `-ffast-math`:
 
-This information is implementation documentation rather than a complete correctness argument. For the derivation, caveats and the fourth round of the numerical review, read [the Al Azah and Chandler-Wilde arXiv paper](https://arxiv.org/abs/2010.05659) together with the barriers in `c99/fad_internal.h`. Run `make test` with every final compiler/linker flag combination you intend to use.
+- **Subnormal numbers** (FTZ/DAZ): *linking* the executable with `-ffast-math` sets flush-to-zero and denormals-are-zero for the **whole program** on x86, even if `c99/*.c` were compiled without it. Subnormal inputs and results become 0. For $\Im z\ge0$ this affects only $\lvert z\rvert\gtrsim10^{291}$ and $\Re w$ where it is itself subnormal; for $\Im z\lt0$ also inputs with a subnormal $x$.
+- **Inf and NaN in your own code**: the functions return the documented inf and NaN, but code compiled with `-ffinite-math-only` cannot test for them, and with Clang it must not pass a constant inf or NaN by value.
 
-**Projects that use fast-math elsewhere.** Compile `fad_any_z.c` and `fad_fixed_y.c` as separate translation units with their own flags, for example in CMake:
+With LTO the flags of different files can mix: call `fad_selftest()` in the final program.
 
-```cmake
-set_source_files_properties(c99/fad_any_z.c c99/fad_fixed_y.c
-                            PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
+## Speed and vectorization
+
+The array functions are written for automatic vectorization: with AVX-512 they are up to 6 times faster than the same code compiled as scalar. They need GCC or Clang and the instruction set of the machine (`-march=native` or, for example, `-march=x86-64-v3`). `c99/fad_compiler.h` asks GCC for `-O3` in these files, because at `-O2` GCC vectorizes only the simplest loops; at `-O0`, `-Og` and `-Os` the request is not made. With `-DFAD_NO_EXTENSIONS` or `-DFAD_NO_PRAGMAS` the speed depends on the flags, and in the trapezoidal region it can be lost with GCC also at `-O3`.
+
+`make check_speed` measures the arrays against one call per value and fails if the arrays are not clearly faster; run it with every new compiler. A compiler that is not in the list of the tested ones can lose the vectorization without any message.
+
+## Self-test in your program
+
+```c
+#include "fad_selftest.h"
+
+if (fad_selftest() != 0) { /* the Faddeeva functions do not work in this build */ }
 ```
 
-With LTO the flags of different files can mix: run the tests on the final build. FTZ/DAZ depends on the flags of the link step, not on those used to compile these files.
+It evaluates all the functions on 47 reference points of all the regions (about 0.1 ms) and returns 0, or the OR of `FAD_SELFTEST_ACCURACY`, `_SPECIAL` (inf, NaN, signed zeros), `_REAL_PART`, `_ROUNDING` (rounding mode other than round-to-nearest) and `_X87`. It sees the program as it is: compiler, flags, link step, floating point environment. It needs `c99/fad_selftest.c` in the build.
 
 ## C99 method
 
@@ -127,11 +147,15 @@ Regions, with $z'=z$ for $\Im z\ge0$ and $z'=-z$ for $\Im z\lt0$:
 | $1\le\lvert z\rvert\lt8$, $\lvert\Im z\rvert\lt1$ | modified trapezoidal rule with 14 nodes (Al Azah and Chandler-Wilde 2021, [arXiv:2010.05659](https://arxiv.org/abs/2010.05659)); reflection and pole term inside the kernel, sums term by term |
 | $\lvert z\rvert\lt8$, $\lvert\Im z\rvert\ge1$ | Weideman (1994) $N=44$ at $z'$, then $w(z)=2e^{-z^2}-w(-z)$ for $\Im z\lt0$ |
 | same, `_fast` variant | $\lvert\Im z'\rvert\ge0.1$: Weideman $N=44$; $\lvert\Im z'\rvert\lt0.1$: Weideman on the real axis for $D(x')=\Im w(x')$, then Taylor in $iy'$ with $e_{k+1}=-(a e_k+b e_{k-1})/(k+1)$, $a=2x'y'$, $b=2y'^2$, 15 terms, plus $e^{-z^2}$ (method of 2026-12-11); a single Weideman pass for the whole region |
-| $\lvert z\rvert\ge8$ | Laplace asymptotic series $M=17$ (scaled against overflow) plus the Stokes term $e^{-z^2}$ for $\Im z'\lt0.1$ where it is not negligible; $\Im z\lt0$: $2e^{-z^2}-w(-z)$ |
+| $\lvert z\rvert\ge8$ | Laplace asymptotic series $M=17$ (scaled against overflow; the one-value call sums 7 terms from $\lvert z\rvert^2=925$ and 3 from $7.9\cdot10^5$) plus the Stokes term $e^{-z^2}$ for $\Im z'\lt0.1$ where it is not negligible; $\Im z\lt0$: $2e^{-z^2}-w(-z)$ |
 
 - The main change from 2026-12-11 is the trapezoidal rule near the axis in place of Weideman + Taylor in $iy$: that formula computed $\Re w$ as the difference $2/\sqrt\pi-2xD(x)$ and lost up to 160 κu on $\Re w$.
 - **Trapezoidal rule, differences from the nodes:** $a^2$ is computed exactly (`two_prod`, i.e. FMA or Dekker) and the difference $a^2-t_k^2$ is formed before adding the remainder. Near a node the subtraction is exact, whereas previously the rounding of $a^2+b^2$ carried over up to 11.7 κu into $\Im w$; now the maximum is 7.6 κu (arrays) and 5.7 κu (one value).
-- **Arrays with any z:** one vectorized pass writes a 64-bit code per point, using only $\lvert x\rvert$, $\lvert y\rvert$ and the sign of $y$; the index lists of all the classes are built in one pass, 8 points at a time, with the table `fad_lanes.h`; a class that fills the whole block goes to the kernel without copies.
+- **$e^{-z^2}$ in the arrays:** for $\lvert z\rvert^2\le690$, that is nearly always, $e^{y^2-x^2}$ and its factor $2^k$ are normal numbers, and the same operations run without limits and masks. In the wings the term is left out where $2\lvert e^{-z^2}\rvert\lt2^{-55}$ times both components of $w$ (one value and fixed y: $2^{-60}$).
+- **$e^{-z^2}$ for $\Im z\lt0$:** up to $\lvert z\rvert^2=2^{24}$ (65536 without FMA) exponent and phase are carried in double-double. Beyond, where $e^{-z^2}$ is near overflow or $2xy$ is subnormal, the exponent is $(y-\lvert x\rvert)(y+\lvert x\rvert)$ with the rounding errors of the factors and of the product, the phase $2xy$ is reduced modulo $2\pi$ in integer arithmetic with 256 bits of $2/\pi$ (Payne and Hanek 1983), and the modulus is applied in four steps, so that a component becomes infinite, with its sign, only if its own value is out of range.
+- **Arrays with any z:** one vectorized pass writes a 64-bit code per point, from the sign bits of differences. A chunk of 512 points of one class, and one in the wings, is evaluated in place; otherwise the points are moved once, sorted by class (a counting sort), to aligned work arrays, evaluated and moved back.
+- **Trapezoidal rule in the arrays:** the points are taken `FAD_LANES` at a time (8 with AVX-512, SVE and RISC-V vectors, 4 elsewhere); nodes and weights are read from tables that hold every value once per lane, so that no constant has to be broadcast; the last points of an array fill a vector, or half of one, completed with padding.
+- **Series in the arrays:** blocked Goertzel recurrence on 64 points; on the last, incomplete block 8 steps per pass over the points, up to 2.5 times faster than one step per pass on short arrays.
 - **fixed_y:** the init function computes the thresholds on $\lvert x\rvert$ (Maclaurin, trapezoidal, wings, Stokes). `eval_split` splits the array into intervals by binary search, after checking the order (vectorized reduction, 0.1–0.2 ns per value); `eval` (any order) uses the search for sorted blocks and a per-point selection for the others; in the wings, if they are the majority of the block, the series runs on the whole block and the other classes overwrite their points. For y < 0, y > 1e150, |x| ≥ 1e150, inf or NaN, the general `fad_any_z` path is used.
 - **One-value call:** same methods. In the trapezoidal region the kernel is vectorized over the nodes inside the single call: 4 lanes, node tables padded to 16 with zeros (`FAD_T13_P2`, `FAD_T13_PC`), one division per lane every 4 nodes (product of the denominators), $e^{-z^2}$ and the phase factor computed together in 2 lanes. With GCC and AVX-512 these functions have the attribute `prefer-vector-width=256` (macro `FAD_ONE_VEC`), because at 512 bits GCC widened the loops to 16 lanes and the zmm division slowed the call down (96 ns against 48). Maclaurin uses 4 Goertzel chains on blocks of consecutive degrees, Weideman 4 chains in $Z^4$.
 - **$\Re w$ only:** same code as the full functions. In the trapezoidal region the sums for $\Im w$ are not computed; elsewhere the cost is the same. To keep the result bit-for-bit identical even when the compiler inlines the two versions differently (for example with `FAD_NO_EXTENSIONS`, where they used to differ by up to 1.5e-14 relative at ill-conditioned points), the expressions of the trapezoidal kernel that enter $\Re w$ have their FMAs written explicitly: `-ffp-contract` has no choice left to make.
@@ -142,7 +166,7 @@ Regions, with $z'=z$ for $\Im z\ge0$ and $z'=-z$ for $\Im z\lt0$:
   - $M=15$ in the wings with radius 8: $\Re w$ reaches 14–15 κu near $\lvert z\rvert=8$ (sets near_axis, boundaries, ring8, stokes), above the threshold of 10;
   - $N=12$ trapezoidal nodes: passes the tests, but with no measurable gain (±3%) and with $\Im w$ going from 5.7 to 6.3 κu in the one-value call;
   - one-value Weideman with 8 chains (41 ns against 36.5, worse $\Re w$) and one-value wings with 4 chains (no gain);
-  - selection with AVX-512 (compress/expand) or AVX2 (table permutations) intrinsics: slower than the portable index lists, for example from 9.2 to 9.8 ns and from 11.7 to 14.3 ns on mixed inputs with AVX-512, from 13.3 to 17.6 ns with AVX2. Still available with `-DFAD_SEL_INTRINSICS` for anyone who wants to try it on another CPU.
+  - selection with AVX-512 (compress/expand) or AVX2 (table permutations) intrinsics: slower than the portable index lists, for example from 9.2 to 9.8 ns and from 11.7 to 14.3 ns on mixed inputs with AVX-512, from 13.3 to 17.6 ns with AVX2. Still available with `-DFAD_SEL_INTRINSICS`, only for the arrays at fixed y, for anyone who wants to try it on another CPU.
 
 ## Measured results
 
@@ -172,7 +196,7 @@ Xeon (Sapphire Rapids) AVX-512 VM at 2.1 GHz, GCC 13, Makefile flags. **These me
 - mac, trapb, fresh, zeros and lines2 are the independent sets of the second review; ring8 (4000 points with $8\le\lvert z\rvert\lt8.01$, half of them near the axis) checks the border between the trapezoidal region and the wings; `make fresh SEED=...` generates a new one.
 - On the lines, the `fad_fixed_y` functions (eval, eval_split, one) have the same errors as `fad_any_z_eval` and `fad_any_z_one`.
 - Thresholds of `make test`: $\kappa_N u\le10$, Re ≤ 10 κu, Im ≤ 20 κu; in addition $\lvert\Delta w\rvert/\lvert w\rvert\le3\cdot10^{-15}$ where $\kappa_N\le10$. Near the zeros of $w$ (set zeros, raw relative error 1.2e-7) only the κ-scaled measure matters. On the lines the fixed relative threshold 5e-15 is gone: it failed on lines2, even for the earlier version, where $\Re w$ is ill-conditioned.
-- `make test` also checks the floating point flags for finite inputs with a finite result: no function may raise `FE_INVALID` or `FE_DIVBYZERO`; `fad_any_z_one` must not raise `FE_OVERFLOW`, and neither must `fad_any_z_eval` if compiled with `-DFAD_CAP_HUGE=1`. Previously the sets huge and lines2 raised `FE_OVERFLOW` in the one-value call too (squares of $\lvert z\rvert\gt10^{154}$ in the choice of the region); with the default `FAD_CAP_HUGE=0` the arrays still raise it, and the test prints it without counting it as an error.
+- `make test` also checks the floating point flags for finite inputs with a finite result: no function may raise `FE_INVALID` or `FE_DIVBYZERO`; `fad_any_z_one` must not raise `FE_OVERFLOW`, and neither must `fad_any_z_eval` if compiled with `-DFAD_CAP_HUGE=1`. The same holds on `data/lower_half_plane.txt.gz` (`lower_c99`). Previously the sets huge and lines2 raised `FE_OVERFLOW` in the one-value call too (squares of $\lvert z\rvert\gt10^{154}$ in the choice of the region); with the default `FAD_CAP_HUGE=0` the arrays still raise it, and the test prints it without counting it as an error.
 - The MIT column comes from `make compare` (table 2). The old C99 code of 2026-12-11 had Re up to 158 κu (near_axis); the old `fad_fixed_y` gave a relative error on $\Re w$ of up to 3e-3 (y = 1e-12) and 0.64 on the set stokes.
 
 **Fast variant** (`fad_any_z_eval_fast`; on the lines also `fad_fixed_y_eval_fast` and `eval_split_fast`, with the same maxima except for stokes, 1.9 / 1.9 / 1.9), AVX-512, same measure, next to the high-accuracy array:
@@ -239,6 +263,19 @@ Xeon (Sapphire Rapids) AVX-512 VM at 2.1 GHz, GCC 13, Makefile flags. **These me
 - In fixed_y the gain only shows on the points with $1\le\lvert x\rvert\lt8$: on the lines over $[-60,60]$ they are about 12%, so the total difference is small.
 - The first version of the fast variant had Weideman and Weideman-on-the-axis + Taylor as two separate classes, each with its own selection: with y of mixed sign it cost 10.1 ns against 6.8 for the 2026-12-11 version. Now, as in the 2026-12-11 version, a single Weideman pass covers the whole region (on the real axis for the points with $\lvert\Im z\rvert\lt0.1$) and the Taylor step works only on the points near the axis, taking $D(x')$ from that pass.
 
+**Timings after the final review (2026-12-25)**, ns per value, before → after its last step, which leaves the values unchanged (see "Position in the array" for GCC 15 and 16). Mean over 2500 tiles of side 0.1 in $[-10,10]^2$, 100×100 points each, on another virtual machine (Ice Lake, AVX-512); the clock varies by 10–15%.
+
+| build | array | fast array | one value |
+|---|---|---|---|
+| GCC 16.2, `-O3 -ffast-math` | 8.3 → 6.5 | 7.5 → 5.9 | 51 → 41 |
+| GCC 16.2, `-O3` | 7.5 → 6.0 | 6.9 → 5.5 | 43 → 39 |
+| GCC 13.3, `-O3` | 7.7 → 6.2 | 7.2 → 5.7 | 46 → 43 |
+| Clang 18.1, `-O3` | 8.1 → 6.8 | 7.7 → 6.3 | 49 → 43 |
+| GCC 13.3, `-O3`, AVX2 | 11.8 → 8.9 | 11.2 → 8.4 | 48 → 45 |
+
+- Long arrays: 18 regions, 16 builds (GCC 13–16, Clang 18 and 23, icx; AVX-512, AVX2, SSE2): time after / before from 0.14 (icx `-O2`, trapezoidal region, scalar before) to 0.98.
+- Arrays of 1 to 512 points: median 0.52–0.86 of the time before. Slower only in a few cases of short arrays: in the trapezoidal region n = 1 and 2 (Clang without `-march`, 9–15%), n = 2 (GCC 13 without `-march`, 4–7%), n = 4 (GCC 14, 4–8%), n = 8 and 16 (Clang 23, 3–9%); in the disk n = 12 to 48 (Clang without `-march`, 5–7%).
+
 **Where high accuracy is slower.** In the region $1\le\lvert z\rvert\lt8$, $\lvert\Im z\rvert\lt1$ the trapezoidal rule on arrays costs 10–14 ns per point with AVX-512, against about 6.5 ns for Weideman + Taylor (2026-12-11 version and fast variant), which however loses accuracy on $\Re w$ near the axis. If you do not need an accurate $\Re w$ near the axis, you can use the `_fast` functions. With `-DFAD_TRAP_YMAX=0.5` high accuracy gets a little faster on those cases, but Re rises to 10.6 κu (arrays) and 16.6 κu (one value) on the lines, above the threshold of `make test`.
 
 ### `bench_rand N [points_per_line] [seed]`
@@ -282,20 +319,22 @@ Timings measured here (Xeon AVX-512 VM, 1200×1200 grid over [-6,6]²): `w_reim`
 ## Portability (x86, ARM, pure C++17)
 
 - **Intrinsics only on x86 and only on request.** Intrinsics are used only with `-DFAD_SEL_INTRINSICS` (opt-in, x86 with AVX-512 or AVX2), always with portable C as the alternative. Every other target, i.e. ARM NEON/SVE/SVE2, POWER, RISC-V or x86 without those extensions, uses portable code.
-- **Vectorization without masked instructions.** GCC does not if-convert `c ? a : b` on doubles when the target has no masks (SSE, AVX2, NEON), and in that case the whole loop stays scalar. For this reason the selections are bitwise (64-bit masks) and the classification uses only `& | ~`. Checked with `-fopt-info-vec` on x86-64, x86-64-v3, AVX-512, armv8-a (NEON) and armv9-a+sve2: all the compute loops are vectorized.
+- **Vectorization without masked instructions.** GCC does not if-convert `c ? a : b` on doubles when the target has no masks (SSE, AVX2, NEON), and in that case the whole loop stays scalar. For this reason the selections are bitwise (64-bit masks) and the classification uses only subtractions, shifts and `& | ~`. Checked with `-fopt-info-vec` on x86-64, x86-64-v3, AVX-512, armv8-a (NEON) and armv9-a+sve2: all the compute loops are vectorized.
 - **FMA.** The macro `FAD_FMA(a,b,c)` becomes `fma` only if the target has hardware FMA. Detection uses `FP_FAST_FMA`, `__FP_FAST_FMA`, `__FMA__`, `__ARM_FEATURE_FMA`, aarch64 or MSVC with `/arch:AVX2`. Otherwise it becomes `a*b+c`, because `fma` would be a slow library call. The choice can be forced with `-DFAD_USE_FMA=0|1`.
 - **Without FMA:** the exact products in $e^{-z^2}$ (exponent $y^2-x^2$ and phase $2xy$), in the phase of the trapezoidal rule ($a/h=k+r$) and in $a^2$ use Dekker splitting. The accuracy is the same as with FMA (the thresholds of `make test` are the same).
 - **ISO only.** `-DFAD_NO_EXTENSIONS` removes every compiler extension from the C99 sources: `__restrict`, `always_inline`, target attributes, unroll pragmas and intrinsics. The code becomes pure C99. In C, `restrict` goes through the macro `FAD_RESTRICT`, which in C++ becomes `__restrict` (GCC, Clang, MSVC) or nothing with `FAD_NO_EXTENSIONS`. The C++ headers write `__restrict__`; for MSVC `faddeeva_fixed_y.h` redefines it as `__restrict`. MSVC has not been tried.
-- **ARM not timed.** On ARM, correctness was checked under an emulator (qemu), but performance was not measured on real hardware. The target-dependent choices (`FAD_SEL_IDX8`, `FAD_TRAP_DIVGROUP`) on ARM follow those measured with AVX-512, without confirmation. An SVE-specific compaction (`svcompact`) was not written for the same reason.
+- **ARM not timed.** On ARM, correctness was checked under an emulator (qemu), but performance was not measured on real hardware. The target-dependent choices (`FAD_SEL_IDX8`, `FAD_TRAP_DIVGROUP`, `FAD_LANES`) on ARM follow those measured with AVX-512, without confirmation. An SVE-specific compaction (`svcompact`) was not written for the same reason.
 
 ## Known limitations
 
 - Near the zeros of $w$ (or of one of its components) the relative error is not bounded. This holds for any method.
+- **Accuracy for $\Im z\lt0$:** away from the zeros of $w$, $\lvert\Delta w\rvert/\lvert w\rvert\le8\cdot10^{-16}$ on the 12932 points of `data/lower_half_plane.txt.gz` ($\lvert x\rvert\approx\lvert y\rvert$ up to `DBL_MAX`, border of overflow, subnormal $x$), for the input taken as an exact pair of doubles. An input that carries its own rounding error is another matter: for large $\lvert z\rvert$ the condition number of $e^{-z^2}$ is about $2\lvert z\rvert^2$. The relative accuracy of a *single component* near its zeros is not guaranteed.
+- **Rounding:** round-to-nearest is assumed.
 - **$\Im z\lt0$ with large $e^{-z^2}$:** $w=2e^{-z^2}-w(-z)$ is ill-conditioned where the two terms cancel; the error stays within a few κu (set negative_y), but the one-value call and the array can differ by up to ~1e-14 relative at points such as $z\approx-1.99-1.35i$. A double-double variant is out of scope for now.
 - **Trapezoidal rule and speed:** see "Where high accuracy is slower". `FAD_TRAP_YMAX` moves the border with Weideman: 1.0 (default) meets the accuracy thresholds, 0.5 is faster and less accurate on Re w.
 - **Fast variant:** $\Re w$ up to ~170 κu (relative error up to ~1e-12) near the real axis in the region $1\le\lvert z\rvert\lt8$; do not use it where $\Re w$ (Voigt) is needed at full accuracy. It exists only for arrays; `make compare` and `make bench_rand` measure only the high-accuracy functions.
-- **Floating point flags:** for finite inputs with a finite result the functions raise neither `FE_INVALID` nor `FE_DIVBYZERO`, and the one-value call does not raise `FE_OVERFLOW` (checked on all the sets with GCC 13, clang 18 and on ARM under qemu). The arrays can raise `FE_OVERFLOW` for $\lvert z\rvert\gtrsim10^{154}$, unless compiled with `-DFAD_CAP_HUGE=1`; code that runs with floating point exceptions enabled as traps (`feenableexcept`) must use that option. Clang assumes by default that the flags do not matter and could speculate computations: with clang 18 the check passes (also with `FAD_CAP_HUGE=1`), but this is not guaranteed on other versions. `FE_UNDERFLOW` and `FE_INEXACT` are not checked.
-- **Input order on NEON:** measured with the old C++ header (method of 2026-12-11), not repeated with the current one: with GCC on NEON and `-ffp-contract=fast` a point can change by 1–2 ulp depending on its position in the array (7 points out of 12111). `make test` accepts differences up to 1e-15 and prints the count.
+- **Floating point flags:** for finite inputs with a finite result the functions raise neither `FE_INVALID` nor `FE_DIVBYZERO`, and the one-value call does not raise `FE_OVERFLOW` (checked on all the sets, those for $\Im z\lt0$ with $\lvert x\rvert\approx\lvert y\rvert$ up to `DBL_MAX` included, with GCC, Clang, icx and on ARM under qemu). The arrays can raise `FE_OVERFLOW` for $\lvert z\rvert\gtrsim10^{154}$, unless compiled with `-DFAD_CAP_HUGE=1`; code that runs with floating point exceptions enabled as traps (`feenableexcept`) must use that option. Clang assumes by default that the flags do not matter and could speculate computations: with Clang 18 and 23 the check passes (also with `FAD_CAP_HUGE=1` and with `-ffast-math`), but this is not guaranteed on other versions. `FE_UNDERFLOW` and `FE_INEXACT` are not checked.
+- **Position in the array:** with GCC 13 and 14 and with Clang on x86-64 the value of a point does not depend on its position, on n or on the other points (200,000 points in five arrangements, bit for bit). GCC 15 and 16, and GCC 13 on NEON, choose differently in vector and in scalar code which product of a sum is fused (`-ffp-contract=fast`), so that the last bits can change: not by reordering the points (in the fast variant 30 of 200,000, by 1e-16), but for the last points of an array, which can be computed in scalar code (5 of 200,000 in pieces of 1 to 90 points, 202 in the fast variant), and for points passed one at a time to the array functions (9% and 27%, up to 3e-15 of $\lvert w\rvert$). With `-ffp-contract=off -DFAD_USE_FMA=0` there is no dependence. `make test` accepts differences up to 1e-15 and prints the count.
 - In C, `fad_any_z.h` includes `<complex.h>` for `fad_any_z_w`: the macro `I` stays defined in the code that includes it.
 - ARM: correctness only, under qemu; no timings on real hardware.
 
@@ -304,19 +343,26 @@ Timings measured here (Xeon AVX-512 VM, 1200×1200 grid over [-6,6]²): `w_reim`
 ```
 c99/   fad_any_z.[ch]  fad_fixed_y.[ch]  fad_config.h  fad_internal.h   (C99, also C++17; high-accuracy
                                                                          and _fast variants)
-       fad_coeffs.h  fad_trap_coeffs.h  fad_lanes.h                      (generated tables)
+       fad_compiler.h                                                    (compiler settings, first include)
+       fad_selftest.[ch]                                                 (check callable by the program)
+       fad_coeffs.h  fad_trap_coeffs.h  fad_lanes.h  fad_two_over_pi.h  fad_selftest_ref.h
+                                                                         (generated tables)
 cpp/   faddeeva_fixed_y.h  faddeeva_any_z.h                              (C++17, interface to the C99 functions)
 tests/ test.cpp  acc_c99.c  special_c99.c  compare.cpp  bench.cpp  bench_c99.c  bench_rand.cpp  common.hpp
-       example_c99.c  example_cpp.cpp
+       lower_c99.c  selftest_c99.c  speed_c99.c  example_c99.c  example_cpp.cpp
 data/  ref_mpmath.txt                       (x y Re Im, mpmath 40 digits, 12111 points)
        ref_<set>.txt.gz                     (componentwise references: core near_axis wide_log negative_y
                                              boundaries huge tiny lines lines0 stokes; mac trapb fresh
                                              zeros lines2 from the second review; ring8)
+       lower_half_plane.txt.gz              (Im z < 0, large |z| and overflow: x y Re Im and the
+                                             amplification near the zeros of w)
 tools/ mkref.py  mkref_sets.py              (regenerate the references, need mpmath; mkref_sets.py
                                              fresh SEED N file, ring8)
        mktrap.py                            (regenerates c99/fad_trap_coeffs.h: nodes, weights, padded tables
                                              for the one-value call, Maclaurin)
        mklanes.py                           (regenerates c99/fad_lanes.h)
+       mkref_lower.py                       (regenerates data/lower_half_plane.txt.gz)
+       mkselftest.py  mk2opi.py             (regenerate c99/fad_selftest_ref.h, c99/fad_two_over_pi.h)
 python/fastwofz/__init__.py                 (ctypes + numpy binding)
 python/ test_fastwofz.py  demo_colormap.py
 docs/  faddeeva_colormap.png                (output of demo_colormap.py, shown in this file)

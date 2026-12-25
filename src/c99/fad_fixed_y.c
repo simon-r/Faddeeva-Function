@@ -20,6 +20,8 @@
 /* Faddeeva w(x + i y) at constant y, pure C99 (also valid C++). See fad_fixed_y.h.
  * The Weideman and series kernels at fixed y are here; the trapezoidal rule, the
  * Maclaurin series, the Stokes term and the general path come from fad_any_z.c. */
+#include "fad_compiler.h" /* first */
+
 #include "fad_fixed_y.h"
 
 #include <math.h>
@@ -39,7 +41,8 @@
 enum { FAD_FY_FULL = 0, FAD_FY_RE = 1, FAD_FY_FAST = 2 };
 
 void
-fad_fixed_y_init(const double y, fad_fixed_y *f) {
+fad_fixed_y_init(const double y1, fad_fixed_y *f) {
+  const double y = fad_arg(y1);
   const double L = FAD_L, R2 = FAD_RADIUS * FAD_RADIUS;
   const double yk = (fabs(y) <= FAD_FY_HUGE) ? y : 0.0; /* mode 2 uses only f->y: no overflow */
   f->y            = y;
@@ -209,7 +212,7 @@ trap_span(const fad_fixed_y *f, const int v, const double *x, const size_t n, do
 }
 
 static void
-split_sorted_g(const fad_fixed_y *f, const int v, const double *x, const size_t n, double *wr, double *wi) {
+split_sorted_core(const fad_fixed_y *f, const int v, const double *x, const size_t n, double *wr, double *wi) {
   if (f->mode == 0) { /* y >= 1: Weideman for |z| < R, series beyond */
     const size_t i0 = lower_bound(x, n, -f->xw), i1 = lower_bound(x, n, +f->xw);
     if (i0 > 0)
@@ -237,6 +240,19 @@ split_sorted_g(const fad_fixed_y *f, const int v, const double *x, const size_t 
       eval_wing(f, FAD_SPAN(i4, n));
     if (i5 > i4)
       fad_internal_add_E(x + i4, f->y, i5 - i4, wr + i4, wi + i4);
+  }
+}
+
+/* sorted x: the points x = +-0 (if any) are contiguous from the first x >= 0, where Im w
+ * is set to x (fad_zero_x_im); a binary search, no pass over the array */
+static void
+split_sorted_g(const fad_fixed_y *f, const int v, const double *x, const size_t n, double *wr, double *wi) {
+  split_sorted_core(f, v, x, n, wr, wi);
+  if (v != FAD_FY_RE) {
+    size_t i = lower_bound(x, n, 0.0), j = i;
+    while (j < n && x[j] == 0.0) j++;
+    if (j > i)
+      fad_zero_x_im(x + i, j - i, wi + i);
   }
 }
 
@@ -338,7 +354,7 @@ static void
 eval_chunk(const fad_fixed_y *f, const int v, const double *x, const size_t m, double *wr, double *wi) {
   enum { B = FAD_FY_CHUNK + 8 };
   const double  xm = (f->mode == 0) ? -1.0 : f->xm, xw = f->xw, xE = (f->mode == 0) ? -1.0 : f->xE;
-  uint64_t      code[B] FAD_ALIGN64, used = 0, all = ~(uint64_t)0, unsorted = 0, nan, nwing = 0, base = 0;
+  uint64_t      code[B] FAD_ALIGN64, used = 0, all = ~(uint64_t)0, unsorted = 0, nan, nwing = 0, base = 0, zx = 0;
   double        xs[B] FAD_ALIGN64, tr[B] FAD_ALIGN64, ti[B] FAD_ALIGN64;
   fad_selection sl[FAD_SEL_NCLASS];
   size_t        l;
@@ -362,7 +378,7 @@ eval_chunk(const fad_fixed_y *f, const int v, const double *x, const size_t m, d
     return;
   }
   for (l = 0; l < m; l++) {
-    const double ax = fabs(x[l]);
+    const double   ax   = fabs(x[l]);
 #if FAD_BIT_TESTS
     const uint64_t gen = FAD_FY_MASK(!(ax < FAD_FY_HUGE)) | ((uint64_t)0 - (fad_nan_bit63(x[l]) >> 63));
 #else
@@ -376,6 +392,7 @@ eval_chunk(const fad_fixed_y *f, const int v, const double *x, const size_t m, d
     used |= code[l];
     all &= code[l];
     nwing += code[l] & 1u;
+    zx |= fad_zero_bit63(x[l]); /* some x = +-0: Im w = x, set at the end */
   }
   for (l = m; l < ((m + 7) & ~(size_t)7); l++) code[l] = 0;
   /* mostly wing points: the (cheap) series runs on the whole chunk and the other classes
@@ -401,6 +418,8 @@ eval_chunk(const fad_fixed_y *f, const int v, const double *x, const size_t m, d
     sel_unpack(s, tr, wr);
     sel_unpack(s, ti, wi);
   }
+  if ((zx >> 63) && v != FAD_FY_RE)
+    fad_zero_x_im(x, m, wi);
 }
 
 static void

@@ -24,9 +24,15 @@
  *               256-bit vectors)
  *   FAD_USE_FMA=0|1 : force the FMA decision (default: detected, see below)
  *   FAD_NO_EXTENSIONS : no compiler extension (attributes, pragmas, intrinsics): plain ISO C99
+ *               (GCC does not vectorize the trapezoidal kernel then: ~6 times slower there)
+ *   FAD_NO_PRAGMAS : without the pragmas of fad_compiler.h (IEEE arithmetic and -O3 for these
+ *               files); the value barriers and the tests on the bits stay
+ *   FAD_LANES=4|8 : points per vector in the trapezoidal kernel of the arrays (default: by
+ *               target, see below)
  *   FAD_SEL_INTRINSICS: x86 intrinsics (AVX-512 or AVX2) for the selection of the points of
- *                       each region in the array functions (opt-in, see below)
- *   FAD_SEL_IDX8=0|1 : index lists 8 at a time or per lane (default: by target, see below)
+ *                       each region in the arrays at fixed y (opt-in, see below)
+ *   FAD_SEL_IDX8=0|1 : arrays at fixed y: index lists 8 at a time or per lane (default: by
+ *               target, see below)
  *   FAD_CAP_HUGE=0|1 : array functions only (the single-value ones never raise it): 1 = no
  *               spurious FE_OVERFLOW for |z| > ~1e154 (|x|, |y| capped at 2^500 where only
  *               the region is decided), 3-9% slower (VM Xeon, AVX-512 and AVX2); 0 (default)
@@ -81,7 +87,8 @@
  * a*b+c and the exact products use Dekker's splitting (same accuracy, more flops).
  * The hot loops call FAD_FMA explicitly, so FMA is used also in ISO mode, where GCC
  * does not contract a*b+c by itself (-ffp-contract=off is the default of -std=c99).
- * With FAD_USE_FMA=0 on a machine with FMA, also pass -ffp-contract=off (Dekker). */
+ * With FAD_USE_FMA=0 on a machine with FMA also pass -ffp-contract=off (Dekker): fad_compiler.h asks
+ * for it, but clang's code generation follows the option. */
 #include <math.h>
 #if defined(FAD_USE_FMA)
 #define FAD_HAVE_FMA FAD_USE_FMA
@@ -92,7 +99,12 @@
 #define FAD_HAVE_FMA 0
 #endif
 
-#if FAD_HAVE_FMA
+/* clang gives the calls of fma the fast-math flags of the command line, not those of the pragmas of
+ * fad_compiler.h (checked in the LLVM code of clang 18), and then rewrites them. The argument of
+ * __arithmetic_fence follows the pragmas; with reassociation off the fence itself is not emitted. */
+#if FAD_HAVE_FMA && defined(FAD_HAS_FENCE) && defined(FAD_PRAGMAS_ACTIVE)
+#define FAD_FMA(a, b, c) __arithmetic_fence(fma((a), (b), (c)))
+#elif FAD_HAVE_FMA
 #define FAD_FMA(a, b, c) fma((a), (b), (c))
 #else
 #define FAD_FMA(a, b, c) ((a) * (b) + (c))
@@ -122,7 +134,7 @@
 #define FAD_NOINLINE __attribute__((noinline))
 #define FAD_ALIGN64 __attribute__((aligned(64)))
 #if defined(__clang__)
-#define FAD_UNROLL _Pragma("unroll")
+#define FAD_UNROLL _Pragma("clang loop unroll(full)")
 #else
 #define FAD_UNROLL _Pragma("GCC unroll 16")
 #endif
@@ -138,7 +150,29 @@
 #define FAD_UNROLL
 #endif
 
-/* index lists of the selection (array functions): 8 indices per vector store, or one per
+/* the lanes of a loop are independent: without it the Intel compiler (icx) at -O2 leaves the
+ * trapezoidal kernel scalar, 6 times slower */
+#if defined(__INTEL_LLVM_COMPILER) && !defined(FAD_NO_EXTENSIONS)
+#define FAD_IVDEP _Pragma("ivdep")
+#else
+#define FAD_IVDEP
+#endif
+
+/* FAD_LANES: points in one vector of the trapezoidal kernel of the arrays, 4 or 8. The tables of
+ * its nodes (fad_trap_coeffs.h) hold every value once per lane, and its last points are evaluated
+ * in a vector, or half of it, filled with padding. Default: 8 with AVX-512 and where the length of
+ * the vectors is not known to the compiler (SVE, RISC-V: the loops over 8 points take whole vectors
+ * up to 512 bits); 4 elsewhere, also with 128-bit vectors (SSE2, NEON), because clang leaves a loop
+ * over 2 points scalar. The other value costs time, not accuracy */
+#ifndef FAD_LANES
+#if defined(__AVX512F__) || defined(__ARM_FEATURE_SVE) || defined(__riscv_vector)
+#define FAD_LANES 8
+#else
+#define FAD_LANES 4
+#endif
+#endif
+
+/* index lists of the selection (arrays at fixed y): 8 indices per vector store, or one per
  * lane. The 8-wide form needs a byte -> 32-bit widening instruction (SSE4.1 pmovzxbd, AVX2,
  * NEON, SVE); on x86 without SSE4.1 (baseline SSE2) the per-lane loop was 5-13% faster on
  * mixed input, with AVX-512 the 8-wide form up to 14% faster (VM Xeon; ARM not measured).
@@ -157,7 +191,7 @@
 #endif
 
 /* opt-in (-DFAD_SEL_INTRINSICS), x86 only: AVX-512 (compress / expand) or AVX2 (permutation
- * tables) for the selection of the points of each region in the array functions. Off by
+ * tables) for the selection of the points of each region in the arrays at fixed y. Off by
  * default: on the test machine (Xeon, AVX-512) both were slower than the portable index
  * lists (e.g. 8.3 -> 9.8 ns per value on mixed input). Every other CPU: portable C99. */
 #if defined(FAD_SEL_INTRINSICS) && !defined(FAD_NO_EXTENSIONS) && (defined(__x86_64__) || defined(_M_X64))

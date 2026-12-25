@@ -28,10 +28,16 @@
  *   |z| < R, |Im z| >= 1 : Weideman (1994) N = 44 on z', then w = 2E - w(-z) for Im z < 0;
  *   |z| >= R         : Laplace asymptotic series (17 terms, scaled against overflow),
  *                      plus the Stokes term E = exp(-z^2) for Im z' < 0.1 where it is not
- *                      negligible; Im z < 0: 2E - w(-z).
- * Both components keep their relative accuracy where they are well conditioned, also
- * near the real axis where Re w = exp(-x^2) is tiny compared with Im w. Non-finite
- * inputs give the limits of w (or NaN, as the MIT Faddeeva package).
+ *                      negligible; Im z < 0: 2E - w(-z). The single-value calls sum 7 terms
+ *                      from |z| = 30.4 and 3 from |z| = 889 (same accuracy).
+ * Accuracy: for Im z >= 0 both components keep their relative accuracy where they are well
+ * conditioned, also near the real axis where Re w = exp(-x^2) is tiny compared with Im w. For
+ * Im z < 0 the relative error of w is a few 1e-16 for every finite z, except near the zeros of
+ * w = 2E - w(-z); this includes |x| ~ |y| up to DBL_MAX, where E needs the phase 2xy modulo 2 pi.
+ * Overflow (Im z < -26.6 at the least): components with |.| > DBL_MAX are +-inf with their
+ * sign. Never NaN for finite z. Non-finite inputs give the limits of w (or NaN, as the MIT
+ * Faddeeva package). fad_selftest() (fad_selftest.h) checks all this in the final program.
+ * Round-to-nearest is assumed.
  * The array version classifies each chunk of 512 points, packs every class into
  * contiguous buffers and runs vectorizable kernels on them; plain C99, no intrinsics,
  * for any target (x86 SSE2 .. AVX-512, ARM NEON / SVE / SVE2, ...).
@@ -54,7 +60,7 @@ void
 fad_any_z_eval(const double *x, const double *y, const size_t n, double *wr, double *wi);
 
 /** w(x_j + i y_j), j < n, fast variant: as fad_any_z_eval except in 1 <= |z| < 8,
- *  |Im z| < 1, where the 11/12 method is used (Weideman for |Im z| >= 0.1; below, Weideman
+ *  |Im z| < 1, where the method of 2026-12-11 is used (Weideman for |Im z| >= 0.1; below, Weideman
  *  on the real axis + Taylor in i Im z + exp(-z^2)). Faster there, but Re w loses accuracy
  *  near the real axis (up to ~1e2 kappa u instead of <= 10); see README */
 void

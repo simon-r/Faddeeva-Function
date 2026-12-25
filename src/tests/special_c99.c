@@ -25,8 +25,8 @@
  * Re-only functions (_re_one, _re_eval) and the fast variants (_fast).
  * Compiled with -ffinite-math-only (part of -ffast-math) the compiler may assume that inf and
  * NaN do not exist, here and in the library: the cases with an inf or NaN input or result are
- * skipped, and so are the subnormal results (linking with -ffast-math can enable
- * flush-to-zero / denormals-are-zero). The number of skipped cases is printed. */
+ * skipped. Where the program flushes subnormal numbers to zero (linking with -ffast-math on x86)
+ * the cases with a subnormal input or result are skipped. The number of skipped cases is printed. */
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
@@ -41,6 +41,15 @@ typedef struct {
 } sval;
 
 static int failures = 0;
+
+/* flush-to-zero or denormals-are-zero active (executable linked with -ffast-math on x86) */
+static int
+flushes_subnormals(void) {
+  volatile double tiny = DBL_MIN, half = 0.5;
+  volatile double r = tiny * half;
+  r = r * 4.0;
+  return !(r > 0.0);
+}
 
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ == 1
 #define FINITE_ONLY 1
@@ -151,6 +160,7 @@ main(void) {
       {0.0, -27.5, inf, 0.0},
   };
   const size_t n = sizeof v / sizeof v[0];
+  const int    flush = flushes_subnormals();
   size_t       k, skip_nonfinite = 0, skip_subnormal = 0;
   for (k = 0; k < n; k++) {
     double wr, wi;
@@ -160,10 +170,11 @@ main(void) {
         skip_nonfinite++;
         continue;
       }
-      if (bits_subnormal(&v[k].r) || bits_subnormal(&v[k].i)) {
-        skip_subnormal++;
-        continue;
-      }
+    }
+    if ((FINITE_ONLY || flush) && (bits_subnormal(&v[k].x) || bits_subnormal(&v[k].y) || bits_subnormal(&v[k].r) ||
+                                   bits_subnormal(&v[k].i))) {
+      skip_subnormal++;
+      continue;
     }
     fad_any_z_one(v[k].x, v[k].y, &wr, &wi);
     check("fad_any_z_one", &v[k], wr, wi);
@@ -225,10 +236,11 @@ main(void) {
       }
     }
   }
-  if (FINITE_ONLY)
-    printf("special values: compiled with finite-math-only: skipped %zu of %zu inputs (%zu with inf or NaN, %zu with a "
-           "subnormal result) and the infinite ends of the lines\n",
-           skip_nonfinite + skip_subnormal, n, skip_nonfinite, skip_subnormal);
+  if (skip_nonfinite + skip_subnormal)
+    printf("special values: skipped %zu of %zu inputs (%zu with inf or NaN: finite-math-only; %zu subnormal: flushed "
+           "to zero in this program)%s\n",
+           skip_nonfinite + skip_subnormal, n, skip_nonfinite, skip_subnormal,
+           FINITE_ONLY ? " and the infinite ends of the lines" : "");
   printf("special values: %zu inputs x 12 functions + 4 lines with %s ends: %s (%d failure%s)\n",
          n - skip_nonfinite - skip_subnormal, FINITE_ONLY ? "finite" : "infinite", failures ? "FAILED" : "ok", failures,
          failures == 1 ? "" : "s");
